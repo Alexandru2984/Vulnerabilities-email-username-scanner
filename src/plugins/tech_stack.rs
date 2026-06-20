@@ -42,7 +42,7 @@ impl Plugin for TechStackPlugin {
             .build()?;
 
         let host_target = if let Some(ip) = resolved_ip {
-            ip.to_string()
+            crate::core::url_host(ip)
         } else {
             domain.clone()
         };

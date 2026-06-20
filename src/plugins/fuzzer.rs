@@ -57,7 +57,7 @@ impl Plugin for FuzzerPlugin {
 
         // Use resolved IP with Host header to prevent DNS rebinding TOCTOU
         let base_url = if let Some(ip) = resolved_ip {
-            format!("http://{}", ip)
+            format!("http://{}", crate::core::url_host(ip))
         } else {
             format!("http://{}", domain)
         };

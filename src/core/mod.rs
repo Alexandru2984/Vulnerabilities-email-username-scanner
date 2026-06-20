@@ -496,6 +496,16 @@ pub async fn is_safe_target(target: &str) -> anyhow::Result<Option<IpAddr>> {
     }
 }
 
+/// Format a resolved IP address for use as the host portion of a URL.
+/// IPv6 addresses must be wrapped in brackets per RFC 3986, otherwise the
+/// URL parser treats the colons as a host:port separator and the request fails.
+pub fn url_host(ip: IpAddr) -> String {
+    match ip {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => format!("[{}]", v6),
+    }
+}
+
 /// Read response body with a size limit to prevent memory exhaustion DoS.
 /// Returns the body as a string, or an error if it exceeds max_size.
 pub async fn read_body_limited(
@@ -532,6 +542,20 @@ pub async fn read_body_limited(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn url_host_brackets_ipv6_only() {
+        assert_eq!(
+            url_host(IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))),
+            "93.184.216.34"
+        );
+        assert_eq!(
+            url_host(IpAddr::V6(Ipv6Addr::new(
+                0x2606, 0x2800, 0x220, 1, 0x248, 0x1893, 0x25c8, 0x1946
+            ))),
+            "[2606:2800:220:1:248:1893:25c8:1946]"
+        );
+    }
 
     #[test]
     fn test_classify_target() {
