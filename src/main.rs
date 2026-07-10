@@ -43,6 +43,9 @@ async fn main() -> anyhow::Result<()> {
         Err(e) => return Err(e.context("Failed to reconcile interrupted scans")),
     }
 
+    // Start the background data-retention sweeper.
+    core::spawn_retention_task(pool.clone())?;
+
     // Setup Router
     let app = api::create_router(pool);
 
@@ -74,6 +77,7 @@ fn validate_api_key_config() -> anyhow::Result<()> {
 fn validate_runtime_config() -> anyhow::Result<()> {
     validate_api_key_config()?;
     core::configured_max_concurrent_scans()?;
+    core::configured_retention_days()?;
     Ok(())
 }
 

@@ -20,6 +20,12 @@ const DEFAULT_MAX_CONCURRENT_SCANS: usize = 3;
 const MAX_ALLOWED_CONCURRENT_SCANS: usize = 64;
 const MAX_CONCURRENT_SCANS_ENV: &str = "MAX_CONCURRENT_SCANS";
 
+const DEFAULT_SCAN_RETENTION_DAYS: u64 = 90;
+const MAX_SCAN_RETENTION_DAYS: u64 = 3650;
+const SCAN_RETENTION_DAYS_ENV: &str = "SCAN_RETENTION_DAYS";
+/// How often the background retention task sweeps for expired scans.
+const RETENTION_SWEEP_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+
 pub struct Engine {
     pool: PgPool,
     scan_slots: Arc<Semaphore>,
@@ -211,6 +217,73 @@ pub async fn reconcile_interrupted_scans(pool: &PgPool) -> anyhow::Result<u64> {
     .await?;
 
     Ok(result.rows_affected())
+}
+
+/// Delete scans (and their findings, via `ON DELETE CASCADE`) older than the
+/// retention window. Returns the number of scans removed.
+pub async fn purge_expired_scans(pool: &PgPool, retention_days: u64) -> anyhow::Result<u64> {
+    let cutoff = Utc::now() - chrono::Duration::days(retention_days as i64);
+    let result = sqlx::query("DELETE FROM scans WHERE created_at < $1")
+        .bind(cutoff)
+        .execute(pool)
+        .await?;
+
+    Ok(result.rows_affected())
+}
+
+/// Spawn a background task that periodically purges scans older than
+/// `SCAN_RETENTION_DAYS`. Sweeps immediately at startup and then on a fixed
+/// interval. A value of `0` disables retention entirely.
+pub fn spawn_retention_task(pool: PgPool) -> anyhow::Result<()> {
+    let retention_days = configured_retention_days()?;
+
+    if retention_days == 0 {
+        info!("Scan retention disabled (SCAN_RETENTION_DAYS=0)");
+        return Ok(());
+    }
+
+    info!(retention_days, "Scan retention enabled");
+
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(RETENTION_SWEEP_INTERVAL);
+        loop {
+            // The first tick fires immediately, so the startup sweep runs here.
+            ticker.tick().await;
+            match purge_expired_scans(&pool, retention_days).await {
+                Ok(deleted) if deleted > 0 => {
+                    info!(deleted, retention_days, "Purged expired scans");
+                }
+                Ok(_) => {}
+                Err(e) => error!("Retention purge failed: {}", e),
+            }
+        }
+    });
+
+    Ok(())
+}
+
+pub fn configured_retention_days() -> anyhow::Result<u64> {
+    match std::env::var(SCAN_RETENTION_DAYS_ENV) {
+        Ok(value) => parse_retention_days(&value),
+        Err(std::env::VarError::NotPresent) => Ok(DEFAULT_SCAN_RETENTION_DAYS),
+        Err(std::env::VarError::NotUnicode(_)) => Err(anyhow::anyhow!(
+            "{SCAN_RETENTION_DAYS_ENV} must be valid UTF-8."
+        )),
+    }
+}
+
+fn parse_retention_days(value: &str) -> anyhow::Result<u64> {
+    let parsed = value.trim().parse::<u64>().map_err(|_| {
+        anyhow::anyhow!(
+            "{SCAN_RETENTION_DAYS_ENV} must be an integer between 0 and {MAX_SCAN_RETENTION_DAYS} (0 disables retention)."
+        )
+    })?;
+
+    if parsed > MAX_SCAN_RETENTION_DAYS {
+        anyhow::bail!("{SCAN_RETENTION_DAYS_ENV} must be at most {MAX_SCAN_RETENTION_DAYS}.");
+    }
+
+    Ok(parsed)
 }
 
 pub fn configured_max_concurrent_scans() -> anyhow::Result<usize> {
@@ -602,6 +675,16 @@ mod tests {
         assert!(parse_max_concurrent_scans("0").is_err());
         assert!(parse_max_concurrent_scans("65").is_err());
         assert!(parse_max_concurrent_scans("abc").is_err());
+    }
+
+    #[test]
+    fn test_parse_retention_days() {
+        assert_eq!(parse_retention_days("0").unwrap(), 0); // disabled
+        assert_eq!(parse_retention_days("90").unwrap(), 90);
+        assert_eq!(parse_retention_days(" 3650 ").unwrap(), 3650);
+        assert!(parse_retention_days("3651").is_err());
+        assert!(parse_retention_days("-1").is_err());
+        assert!(parse_retention_days("abc").is_err());
     }
 
     #[test]
