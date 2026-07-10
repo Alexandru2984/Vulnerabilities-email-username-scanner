@@ -8,7 +8,7 @@ A modular and extensible reconnaissance system built in **Rust**. It asynchronou
 - **REST API:** Axum-powered endpoints to start scans and view results.
 - **Dashboard:** Clean, vanilla JavaScript dark-mode frontend with API key authentication.
 - **Recon Plugins:** Gathers DNS, subdomain, HTTP, security header, robots.txt, tech stack, port, breach, and username footprint findings.
-- **Hardened Security:** SSRF protection with post-DNS IP validation, API key auth, input validation, body size limits, scan timeouts, error sanitization, and graceful shutdown.
+- **Hardened Security:** SSRF protection with post-DNS IP validation, API key auth, input validation, body size limits, scan/request timeouts, per-client scan rate limiting, error sanitization, and graceful shutdown.
 
 ## Architecture
 - `src/core/` - The async scheduler, worker engine, SSRF validation, and input sanitization.
@@ -51,7 +51,9 @@ Also set a strong `POSTGRES_PASSWORD` when using Docker Compose. `MAX_CONCURRENT
 defaults to `3`, must be between `1` and `64`, and prevents unbounded background scan workers.
 Database pool settings are configurable with `DB_MAX_CONNECTIONS`, `DB_MIN_CONNECTIONS`,
 `DB_ACQUIRE_TIMEOUT_SECS`, and `DB_IDLE_TIMEOUT_SECS`; keep the defaults unless the VPS or
-PostgreSQL capacity changes.
+PostgreSQL capacity changes. `SCAN_RETENTION_DAYS` (default `90`, range `0`-`3650`, `0`
+disables) controls how long scans and their findings are kept before a background sweeper
+purges them.
 
 #### 3. Run the Agent
 ```bash
@@ -84,7 +86,7 @@ Enter your API key, then input a target (e.g., `example.com`) and start scanning
 | `security_headers` | Domain | Security headers audit (HSTS, CSP, X-Frame-Options, etc.) |
 | `robots_txt` | Domain | Robots.txt analysis for hidden paths |
 | `email_breach_xon` | Email | Email breach checking via XposedOrNot |
-| `username_footprint` | Username/Email | Username footprinting across 1000+ platforms (Sherlock) |
+| `username_footprint` | Username/Email | Username footprinting across hundreds of platforms (Sherlock dataset) |
 
 ## Adding New Plugins
 1. Create a new file in `src/plugins/`.
@@ -95,7 +97,7 @@ Enter your API key, then input a target (e.g., `example.com`) and start scanning
 - **SSRF Protection:** Post-DNS-resolution IP validation, cloud metadata blocking, DNS rebinding prevention.
 - **Authentication:** API key via `X-API-Key` header on all protected endpoints.
 - **Input Validation:** Regex allowlists per target type, schema/path traversal blocking.
-- **DoS Prevention:** Concurrency limits, body size limits, scan timeouts (5 min).
+- **DoS Prevention:** Concurrency limits, per-client rate limiting on scan creation, body size limits, bounded DNS resolution, request timeouts (30s), and scan timeouts (5 min).
 - **Production Guardrails:** Bounded background scan workers, readiness checks, DB constraints, and security headers.
 - **Error Sanitization:** Generic messages to clients, detailed errors only in server logs.
 - **Graceful Shutdown:** Handles SIGINT/SIGTERM for clean resource cleanup.

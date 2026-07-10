@@ -14,6 +14,7 @@ Set these in `.env` before deploying:
 - `DB_MIN_CONNECTIONS`: optional Postgres pool minimum, default `2`, allowed range `0`-`64`; must be less than or equal to `DB_MAX_CONNECTIONS`.
 - `DB_ACQUIRE_TIMEOUT_SECS`: optional DB acquire timeout, default `5`, allowed range `1`-`60`.
 - `DB_IDLE_TIMEOUT_SECS`: optional DB idle timeout, default `300`, allowed range `30`-`3600`.
+- `SCAN_RETENTION_DAYS`: optional retention window for scans and findings, default `90`, allowed range `0`-`3650`; `0` disables the background purge.
 
 Generate secrets with:
 
@@ -63,7 +64,9 @@ Use `deploy/nginx-cloudflare.conf.example` as a starting point. Replace:
 Recommended settings:
 
 - Enable Cloudflare Access or another edge auth layer for the dashboard.
-- Add a rate limit for `/api/scan`.
+- Add a rate limit for `/api/scan` at the edge. The app also enforces a per-client
+  rate limit on scan creation as defense-in-depth, but Cloudflare should remain the
+  primary limiter.
 - Keep TLS mode strict.
 - Keep the origin service bound to `127.0.0.1`.
 - Keep analytics and other third-party browser scripts disabled unless you also update the CSP intentionally.
