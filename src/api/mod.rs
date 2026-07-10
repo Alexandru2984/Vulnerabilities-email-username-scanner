@@ -83,9 +83,12 @@ struct ErrorResponse {
 }
 
 pub fn create_router(pool: PgPool) -> Router {
-    let engine = Arc::new(Engine::new(pool.clone()));
-
     let api_key = std::env::var("API_KEY").expect("API_KEY must be set before creating the router");
+    build_router(pool, api_key)
+}
+
+fn build_router(pool: PgPool, api_key: String) -> Router {
+    let engine = Arc::new(Engine::new(pool.clone()));
 
     let state = Arc::new(AppState {
         engine,
@@ -468,5 +471,88 @@ mod tests {
     #[test]
     fn result_limit_fetches_one_extra_row_for_truncation_detection() {
         assert_eq!(MAX_RESULTS_PER_RESPONSE + 1, 1_001);
+    }
+
+    // ─── HTTP-layer integration tests ───
+    // These drive the real router. A lazy pool is never actually connected, so
+    // only routes that do not touch the database are exercised (auth gating,
+    // health, security headers) — enough to keep the middleware wiring honest
+    // without requiring a database in CI.
+    use axum::body::Body;
+    use sqlx::postgres::PgPoolOptions;
+    use tower::ServiceExt; // for `oneshot`
+
+    const TEST_API_KEY: &str = "test-key-0123456789abcdef0123456789";
+
+    fn test_app() -> Router {
+        let pool = PgPoolOptions::new()
+            .connect_lazy("postgres://user:pass@localhost/db")
+            .expect("lazy pool construction should not connect");
+        build_router(pool, TEST_API_KEY.to_string())
+    }
+
+    async fn request_status(req: Request) -> Response {
+        test_app()
+            .oneshot(req)
+            .await
+            .expect("router should produce a response")
+    }
+
+    #[tokio::test]
+    async fn health_is_public_and_sets_security_headers() {
+        let res = request_status(
+            Request::builder()
+                .uri("/api/health")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(
+            res.headers().get(X_CONTENT_TYPE_OPTIONS).unwrap(),
+            "nosniff"
+        );
+    }
+
+    #[tokio::test]
+    async fn protected_route_rejects_missing_key() {
+        let res = request_status(
+            Request::builder()
+                .uri("/api/auth/check")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn protected_route_rejects_wrong_key() {
+        let res = request_status(
+            Request::builder()
+                .uri("/api/auth/check")
+                .header("x-api-key", "not-the-key")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn protected_route_accepts_correct_key() {
+        let res = request_status(
+            Request::builder()
+                .uri("/api/auth/check")
+                .header("x-api-key", TEST_API_KEY)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+
+        assert_eq!(res.status(), StatusCode::OK);
     }
 }
