@@ -193,6 +193,26 @@ impl Engine {
     }
 }
 
+/// Mark scans left in the `running` state by a previous process as `failed`.
+///
+/// Scan workers live only in memory, so a crash or redeploy while a scan is in
+/// flight would otherwise leave its row stuck at `running` forever. Run this once
+/// at startup, after migrations, to reconcile those orphaned rows.
+pub async fn reconcile_interrupted_scans(pool: &PgPool) -> anyhow::Result<u64> {
+    let result = sqlx::query(
+        r#"
+        UPDATE scans
+        SET status = 'failed', completed_at = $1
+        WHERE status = 'running'
+        "#,
+    )
+    .bind(Utc::now())
+    .execute(pool)
+    .await?;
+
+    Ok(result.rows_affected())
+}
+
 pub fn configured_max_concurrent_scans() -> anyhow::Result<usize> {
     match std::env::var(MAX_CONCURRENT_SCANS_ENV) {
         Ok(value) => parse_max_concurrent_scans(&value),

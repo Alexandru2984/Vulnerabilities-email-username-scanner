@@ -34,6 +34,15 @@ async fn main() -> anyhow::Result<()> {
     let pool = db::init_db().await?;
     info!("Connected to PostgreSQL and ran migrations.");
 
+    // Reconcile scans interrupted by a previous crash/redeploy.
+    match core::reconcile_interrupted_scans(&pool).await {
+        Ok(count) if count > 0 => {
+            info!(count, "Marked interrupted scans as failed on startup");
+        }
+        Ok(_) => {}
+        Err(e) => return Err(e.context("Failed to reconcile interrupted scans")),
+    }
+
     // Setup Router
     let app = api::create_router(pool);
 
