@@ -1,3 +1,5 @@
+mod rate_limit;
+
 use crate::core::Engine;
 use crate::models::{Finding, Scan};
 use axum::{
@@ -14,10 +16,12 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use rate_limit::RateLimiter;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
+use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tower::limit::ConcurrencyLimitLayer;
 use tower_http::{
     cors::CorsLayer,
@@ -33,11 +37,15 @@ const MAX_RESULTS_PER_RESPONSE: i64 = 1_000;
 const RESULTS_TRUNCATED_HEADER: &str = "x-results-truncated";
 /// Maximum time a single HTTP request may spend before it is aborted.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// In-app rate limit for scan creation: requests allowed per client IP per window.
+const SCAN_RATE_LIMIT: u32 = 10;
+const SCAN_RATE_WINDOW: Duration = Duration::from_secs(60);
 
 struct AppState {
     engine: Arc<Engine>,
     pool: PgPool,
     api_key: String,
+    scan_rate_limiter: RateLimiter,
 }
 
 #[derive(Deserialize)]
@@ -83,6 +91,7 @@ pub fn create_router(pool: PgPool) -> Router {
         engine,
         pool,
         api_key,
+        scan_rate_limiter: RateLimiter::new(SCAN_RATE_LIMIT, SCAN_RATE_WINDOW),
     });
 
     // Public routes (no auth)
@@ -90,10 +99,20 @@ pub fn create_router(pool: PgPool) -> Router {
         .route("/health", get(health_check))
         .route("/ready", get(readiness_check));
 
+    // Scan creation carries an extra per-client rate limit that the polling
+    // endpoints must not share (the dashboard polls status every couple seconds).
+    let scan_route =
+        Router::new()
+            .route("/scan", post(start_scan))
+            .route_layer(middleware::from_fn_with_state(
+                state.clone(),
+                scan_rate_limit_middleware,
+            ));
+
     // Protected API routes (require API key)
     let protected_routes = Router::new()
         .route("/auth/check", get(auth_check))
-        .route("/scan", post(start_scan))
+        .merge(scan_route)
         .route("/scans/{id}", get(get_scan_status))
         .route("/scans/{id}/results", get(get_scan_results))
         .layer(middleware::from_fn_with_state(
@@ -161,6 +180,55 @@ async fn auth_check() -> Json<AuthCheckResponse> {
     Json(AuthCheckResponse {
         authenticated: true,
     })
+}
+
+/// Per-client rate limit for scan creation. Runs after auth, so only
+/// authenticated callers are counted.
+async fn scan_rate_limit_middleware(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    request: Request,
+    next: Next,
+) -> Response {
+    let ip = client_ip(&headers);
+    if state.scan_rate_limiter.check(ip, Instant::now()) {
+        next.run(request).await
+    } else {
+        warn!(client_ip = %ip, "Scan rate limit exceeded");
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(ErrorResponse {
+                error: "Rate limit exceeded. Try again later.".to_string(),
+            }),
+        )
+            .into_response()
+    }
+}
+
+/// Best-effort client IP for rate limiting. Trusts headers set by the reverse
+/// proxy documented in `deploy/nginx-cloudflare.conf.example`: `X-Real-IP`
+/// (overwritten by nginx, so not client-spoofable) and, as a fallback, the last
+/// entry of `X-Forwarded-For` (the hop nginx appended). Falls back to a shared
+/// bucket, which only ever tightens the limit.
+fn client_ip(headers: &HeaderMap) -> IpAddr {
+    if let Some(ip) = headers
+        .get("x-real-ip")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<IpAddr>().ok())
+    {
+        return ip;
+    }
+
+    if let Some(ip) = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.rsplit(',').next())
+        .and_then(|v| v.trim().parse::<IpAddr>().ok())
+    {
+        return ip;
+    }
+
+    IpAddr::from([0, 0, 0, 0])
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
