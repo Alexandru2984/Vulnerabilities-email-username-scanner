@@ -16,6 +16,8 @@ pub const MAX_BODY_SIZE: usize = 5 * 1024 * 1024;
 
 /// Global scan timeout (5 minutes)
 const SCAN_TIMEOUT: Duration = Duration::from_secs(300);
+/// Maximum time allowed for SSRF DNS resolution before the target is rejected.
+const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_MAX_CONCURRENT_SCANS: usize = 3;
 const MAX_ALLOWED_CONCURRENT_SCANS: usize = 64;
 const MAX_CONCURRENT_SCANS_ENV: &str = "MAX_CONCURRENT_SCANS";
@@ -573,9 +575,15 @@ pub async fn is_safe_target(target: &str) -> anyhow::Result<Option<IpAddr>> {
         }
     }
 
-    // Resolve DNS and fail closed for both domain and email-domain targets.
-    match tokio::net::lookup_host(format!("{}:80", hostname)).await {
-        Ok(addrs) => {
+    // Resolve DNS (bounded) and fail closed for both domain and email-domain targets.
+    let lookup = tokio::time::timeout(
+        DNS_LOOKUP_TIMEOUT,
+        tokio::net::lookup_host(format!("{}:80", hostname)),
+    )
+    .await;
+
+    match lookup {
+        Ok(Ok(addrs)) => {
             let all_addrs: Vec<_> = addrs.collect();
             let blocked_message = match target_type {
                 TargetType::Domain => {
@@ -589,7 +597,7 @@ pub async fn is_safe_target(target: &str) -> anyhow::Result<Option<IpAddr>> {
             // Return the first safe IP for plugins to use (prevents TOCTOU).
             Ok(Some(all_addrs[0].ip()))
         }
-        Err(e) => {
+        Ok(Err(e)) => {
             if target_type == TargetType::Email {
                 Err(anyhow::anyhow!(
                     "DNS resolution failed for email domain: {}",
@@ -599,6 +607,10 @@ pub async fn is_safe_target(target: &str) -> anyhow::Result<Option<IpAddr>> {
                 Err(anyhow::anyhow!("DNS resolution failed for target: {}", e))
             }
         }
+        Err(_elapsed) => Err(anyhow::anyhow!(
+            "DNS resolution timed out for target after {:?}.",
+            DNS_LOOKUP_TIMEOUT
+        )),
     }
 }
 

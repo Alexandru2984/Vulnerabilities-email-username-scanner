@@ -17,11 +17,13 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use std::sync::Arc;
+use std::time::Duration;
 use tower::limit::ConcurrencyLimitLayer;
 use tower_http::{
     cors::CorsLayer,
     limit::RequestBodyLimitLayer,
     services::{ServeDir, ServeFile},
+    timeout::TimeoutLayer,
     trace::TraceLayer,
 };
 use tracing::{error, warn};
@@ -29,6 +31,8 @@ use uuid::Uuid;
 
 const MAX_RESULTS_PER_RESPONSE: i64 = 1_000;
 const RESULTS_TRUNCATED_HEADER: &str = "x-results-truncated";
+/// Maximum time a single HTTP request may spend before it is aborted.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 struct AppState {
     engine: Arc<Engine>,
@@ -113,6 +117,11 @@ pub fn create_router(pool: PgPool) -> Router {
         .fallback_service(frontend_service)
         .layer(middleware::from_fn(security_headers_middleware))
         .layer(CorsLayer::new()) // Default: restrictive same-origin only
+        // Bound total request handling time; return 408 on timeout.
+        .layer(TimeoutLayer::with_status_code(
+            StatusCode::REQUEST_TIMEOUT,
+            REQUEST_TIMEOUT,
+        ))
         .layer(TraceLayer::new_for_http())
 }
 
