@@ -5,7 +5,7 @@ use futures::StreamExt;
 use regex::Regex;
 use sqlx::PgPool;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use tokio::sync::{Semaphore, mpsc};
 use tracing::{error, info, instrument, warn};
@@ -321,6 +321,26 @@ pub fn classify_target(target: &str) -> TargetType {
     }
 }
 
+/// Precompiled target-validation patterns. Compiled once on first use instead
+/// of on every request.
+static DOMAIN_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?)*\.[a-zA-Z]{2,}$",
+    )
+    .expect("domain validation regex is valid")
+});
+static IPV4_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$")
+        .expect("ipv4 validation regex is valid")
+});
+static EMAIL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$")
+        .expect("email validation regex is valid")
+});
+static USERNAME_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[a-zA-Z0-9_.\-]{1,64}$").expect("username validation regex is valid")
+});
+
 /// Strictly validate target input format using regex allowlists.
 /// Blocks control characters, schema prefixes, path traversal, and unicode abuse.
 pub fn validate_target(target: &str) -> anyhow::Result<()> {
@@ -371,17 +391,13 @@ pub fn validate_target(target: &str) -> anyhow::Result<()> {
     match target_type {
         TargetType::Domain => {
             // Allow either a valid domain name or an IPv4 address
-            let domain_re = Regex::new(
-                r"^[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?)*\.[a-zA-Z]{2,}$"
-            ).unwrap();
-            let ipv4_re = Regex::new(r"^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$").unwrap();
-            if !domain_re.is_match(target) && !ipv4_re.is_match(target) {
+            if !DOMAIN_RE.is_match(target) && !IPV4_RE.is_match(target) {
                 return Err(anyhow::anyhow!(
                     "Invalid domain/IP format. Provide a valid domain name or IPv4 address."
                 ));
             }
             // Extra validation for IPs: each octet must be 0-255
-            if ipv4_re.is_match(target) {
+            if IPV4_RE.is_match(target) {
                 let valid_octets = target
                     .split('.')
                     .all(|o| o.parse::<u16>().is_ok_and(|n| n <= 255));
@@ -391,15 +407,12 @@ pub fn validate_target(target: &str) -> anyhow::Result<()> {
             }
         }
         TargetType::Email => {
-            let email_re =
-                Regex::new(r"^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$").unwrap();
-            if !email_re.is_match(target) {
+            if !EMAIL_RE.is_match(target) {
                 return Err(anyhow::anyhow!("Invalid email format."));
             }
         }
         TargetType::Username => {
-            let username_re = Regex::new(r"^[a-zA-Z0-9_.\-]{1,64}$").unwrap();
-            if !username_re.is_match(target) {
+            if !USERNAME_RE.is_match(target) {
                 return Err(anyhow::anyhow!(
                     "Invalid username format. Only alphanumeric, underscore, dot, and hyphen are allowed (max 64 chars)."
                 ));
