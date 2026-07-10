@@ -41,19 +41,45 @@ impl Plugin for IpInfoPlugin {
             domain.clone()
         };
 
-        // Note: ip-api.com free tier does not support HTTPS — using HTTP with awareness.
-        // For production, consider ipapi.co (HTTPS) or a paid ip-api.com plan.
-        let url = format!("http://ip-api.com/json/{}", query_target);
+        // ipwho.is is queried over HTTPS and needs no API key, so the target IP
+        // is not leaked in cleartext the way an HTTP geo-IP endpoint would.
+        let url = format!("https://ipwho.is/{}", query_target);
         if let Ok(res) = client.get(&url).send().await
             && let Ok(data) = res.json::<serde_json::Value>().await
-            && data.get("status").and_then(|s| s.as_str()) == Some("success")
+            && data.get("success").and_then(|s| s.as_bool()) == Some(true)
         {
+            let connection = data.get("connection");
+            let asn = connection
+                .and_then(|c| c.get("asn"))
+                .and_then(|a| a.as_u64());
+            let org = connection
+                .and_then(|c| c.get("org"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let as_field = match (asn, org.is_empty()) {
+                (Some(asn), false) => format!("AS{} {}", asn, org),
+                (Some(asn), true) => format!("AS{}", asn),
+                (None, _) => String::new(),
+            };
+
+            // Normalize to the shape the dashboard already renders for
+            // `ip_intelligence` findings, so the UI is provider-agnostic.
+            let normalized = serde_json::json!({
+                "query": data.get("ip").and_then(|v| v.as_str()).unwrap_or(query_target.as_str()),
+                "country": data.get("country").and_then(|v| v.as_str()).unwrap_or(""),
+                "regionName": data.get("region").and_then(|v| v.as_str()).unwrap_or(""),
+                "city": data.get("city").and_then(|v| v.as_str()).unwrap_or(""),
+                "isp": connection.and_then(|c| c.get("isp")).and_then(|v| v.as_str()).unwrap_or(""),
+                "org": org,
+                "as": as_field,
+            });
+
             let finding = Finding {
                 id: Uuid::new_v4(),
                 scan_id,
                 plugin_name: self.name().to_string(),
                 finding_type: "ip_intelligence".to_string(),
-                data,
+                data: normalized,
                 severity: FindingSeverity::Info,
                 created_at: Utc::now(),
             };
