@@ -309,7 +309,11 @@ document.addEventListener('DOMContentLoaded', () => {
         // Subdomains
         if (f.finding_type === 'subdomain') {
             const sub = d.subdomain || '';
-            return `<div class="finding-row"><span class="finding-key">Subdomain</span><span class="finding-value"><a href="https://${esc(sub)}" target="_blank" rel="noopener">${esc(sub)}</a></span></div>`;
+            const href = safeHttpUrl(`https://${sub}`);
+            const value = href
+                ? `<a href="${esc(href)}" target="_blank" rel="noopener">${esc(sub)}</a>`
+                : esc(sub);
+            return `<div class="finding-row"><span class="finding-key">Subdomain</span><span class="finding-value">${value}</span></div>`;
         }
 
         // Data breach
@@ -391,10 +395,16 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // ─── XSS-safe escape ───
+    // Escapes both element-text and attribute contexts. The DOM textContent
+    // trick does not escape quotes, so values interpolated into an attribute
+    // (e.g. href="...") could break out; escape all five characters explicitly.
     function esc(s) {
-        const el = document.createElement('span');
-        el.textContent = s;
-        return el.innerHTML;
+        return String(s)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
     }
 
     function safeHttpUrl(value) {
