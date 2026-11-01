@@ -9,8 +9,8 @@
     <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-    <!-- Animated background -->
-    <div class="bg-grid"></div>
+    <a class="skip-link" href="#main-content">Skip to main content</a>
+    <div class="bg-grid" aria-hidden="true"></div>
 
     <div class="container">
         <!-- Header -->
@@ -22,27 +22,29 @@
                     <p class="subtitle">Autonomous Reconnaissance</p>
                 </div>
             </div>
+            <span class="private-badge">Private workspace</span>
         </header>
 
-        <!-- Auth Section -->
-        <section id="auth-section" class="auth-section">
+        <main id="main-content">
+        <section id="auth-section" class="auth-section" aria-labelledby="auth-title">
             <div class="auth-card glass-card">
-                <div class="auth-icon">🔐</div>
-                <h2>Authentication Required</h2>
+                <div class="auth-icon" aria-hidden="true">🔐</div>
+                <h2 id="auth-title">Authentication required</h2>
                 <p>Enter your API key to access the scanner.</p>
-                <div class="auth-form">
+                <form id="auth-form" class="auth-form" novalidate>
                     <div class="input-group">
-                        <input type="password" id="api-key-input" placeholder="Paste your API key" autocomplete="off">
-                        <button id="auth-btn" class="btn btn-primary">
+                        <label for="api-key-input">API key</label>
+                        <input type="password" id="api-key-input" placeholder="Paste your API key" autocomplete="current-password" autocapitalize="off" spellcheck="false" required aria-describedby="auth-hint auth-error">
+                        <button id="auth-btn" class="btn btn-primary" type="submit">
                             <span>Authenticate</span>
-                            <span class="btn-arrow">→</span>
+                            <span class="btn-arrow" aria-hidden="true">→</span>
                         </button>
                     </div>
-                </div>
-                <p id="auth-error" class="error-text hidden"></p>
-                <div class="auth-hint">
-                    <span class="hint-icon">ℹ️</span>
-                    <span>Find your API key in the <code>.env</code> file</span>
+                </form>
+                <p id="auth-error" class="error-text hidden" role="alert" aria-live="assertive"></p>
+                <div class="auth-hint" id="auth-hint">
+                    <span class="hint-icon" aria-hidden="true">ℹ️</span>
+                    <span>The key stays in this browser tab and is cleared on logout.</span>
                 </div>
             </div>
         </section>
@@ -53,22 +55,25 @@
             <div class="scan-card glass-card">
                 <div class="scan-header">
                     <h2>New Scan</h2>
-                    <button id="logout-btn" class="btn btn-ghost" title="Logout">
+                    <button id="logout-btn" class="btn btn-ghost" type="button">
                         <span>Logout</span>
                     </button>
                 </div>
                 <p class="scan-desc">Enter a domain, email, IP address, or username to scan.</p>
-                <div class="scan-form">
+                <form id="scan-form" class="scan-form" novalidate>
                     <div class="input-wrapper">
-                        <div class="input-icon" id="target-icon">🌐</div>
-                        <input type="text" id="target" placeholder="example.com, user@mail.com, 8.8.8.8, johndoe" autocomplete="off">
+                        <label for="target">Scan target</label>
+                        <div class="input-icon" id="target-icon" aria-hidden="true">🌐</div>
+                        <input type="text" id="target" placeholder="example.com, user@mail.com, 8.8.8.8, johndoe" autocomplete="off" autocapitalize="off" spellcheck="false" required aria-describedby="target-help target-error">
+                        <p id="target-help" class="field-help">Only scan assets you own or are explicitly authorized to assess.</p>
+                        <p id="target-error" class="error-text field-error hidden" role="alert"></p>
                     </div>
-                    <button id="scan-btn" class="btn btn-primary btn-scan">
+                    <button id="scan-btn" class="btn btn-primary btn-scan" type="submit">
                         <span class="btn-text">Start Scan</span>
-                        <span class="btn-loader hidden"></span>
+                        <span class="btn-loader hidden" aria-hidden="true"></span>
                     </button>
-                </div>
-                <div class="target-types">
+                </form>
+                <div class="target-types" aria-label="Supported target types">
                     <span class="tag tag-domain">🌐 Domain</span>
                     <span class="tag tag-email">📧 Email</span>
                     <span class="tag tag-ip">🔗 IP Address</span>
@@ -77,25 +82,29 @@
             </div>
 
             <!-- Status Section -->
-            <section id="status-container" class="hidden">
+            <section id="status-container" class="hidden" aria-labelledby="progress-title">
                 <div class="status-card glass-card">
                     <div class="status-header">
                         <div class="status-info">
-                            <h3>Scan Progress</h3>
-                            <div class="status-badge" id="status-badge">
-                                <div class="pulse-dot"></div>
+                            <h3 id="progress-title">Scan progress</h3>
+                            <div class="status-badge" id="status-badge" role="status" aria-live="polite">
+                                <div class="pulse-dot" aria-hidden="true"></div>
                                 <span id="scan-status">Initializing...</span>
                             </div>
                         </div>
                         <div class="scan-target" id="scan-target-display"></div>
                     </div>
-                    <div class="progress-bar" id="progress-bar">
+                    <div class="progress-bar" id="progress-bar" role="progressbar" aria-label="Scan progress" aria-valuetext="Waiting to start">
                         <div class="progress-fill" id="progress-fill"></div>
                     </div>
                     <div class="stats-row" id="stats-row">
                         <div class="stat">
                             <span class="stat-value" id="stat-total">0</span>
                             <span class="stat-label">Findings</span>
+                        </div>
+                        <div class="stat">
+                            <span class="stat-value stat-critical" id="stat-critical">0</span>
+                            <span class="stat-label">Critical</span>
                         </div>
                         <div class="stat">
                             <span class="stat-value stat-high" id="stat-high">0</span>
@@ -114,10 +123,11 @@
             </section>
 
             <!-- Results Section -->
-            <section id="results-container" class="hidden">
+            <section id="results-container" class="hidden" aria-labelledby="findings-title">
                 <div class="results-header">
-                    <h2>Findings</h2>
+                    <h2 id="findings-title">Findings</h2>
                     <div class="results-controls">
+                        <label class="sr-only" for="filter-severity">Filter by severity</label>
                         <select id="filter-severity" class="select-filter">
                             <option value="all">All Severities</option>
                             <option value="high">🔴 High</option>
@@ -125,17 +135,20 @@
                             <option value="low">🔵 Low</option>
                             <option value="info">⚪ Info</option>
                         </select>
+                        <label class="sr-only" for="filter-plugin">Filter by plugin</label>
                         <select id="filter-plugin" class="select-filter">
                             <option value="all">All Plugins</option>
                         </select>
                     </div>
                 </div>
-                <p id="results-note" class="results-note hidden"></p>
+                <p id="results-note" class="results-note hidden" role="status"></p>
                 <div id="results-grid" class="results-grid">
                     <!-- Finding cards rendered by JS -->
                 </div>
+                <p id="results-empty" class="empty-state hidden" role="status">No findings match the selected filters.</p>
             </section>
         </section>
+        </main>
 
         <footer>
             <p>Autorecon Agent · Private Recon Dashboard</p>

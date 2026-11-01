@@ -2,12 +2,15 @@ document.addEventListener('DOMContentLoaded', () => {
     // ─── DOM Elements ───
     const $ = id => document.getElementById(id);
     const apiKeyInput   = $('api-key-input');
+    const authForm      = $('auth-form');
     const authBtn       = $('auth-btn');
     const authError     = $('auth-error');
     const authSection   = $('auth-section');
     const scanSection   = $('scan-section');
     const logoutBtn     = $('logout-btn');
     const targetInput   = $('target');
+    const scanForm      = $('scan-form');
+    const targetError   = $('target-error');
     const targetIcon    = $('target-icon');
     const scanBtn       = $('scan-btn');
     const statusContainer = $('status-container');
@@ -15,18 +18,21 @@ document.addEventListener('DOMContentLoaded', () => {
     const statusBadge   = $('status-badge');
     const scanTargetDisplay = $('scan-target-display');
     const progressFill  = $('progress-fill');
+    const progressBar   = $('progress-bar');
     const resultsContainer = $('results-container');
     const resultsGrid   = $('results-grid');
     const resultsNote   = $('results-note');
+    const resultsEmpty  = $('results-empty');
     const filterSeverity = $('filter-severity');
     const filterPlugin  = $('filter-plugin');
     const statTotal     = $('stat-total');
+    const statCritical  = $('stat-critical');
     const statHigh      = $('stat-high');
     const statMedium    = $('stat-medium');
     const statInfo      = $('stat-info');
 
     let currentScanId = null;
-    let pollInterval = null;
+    let pollTimer = null;
     let allFindings = [];
 
     // ─── Check existing session ───
@@ -36,18 +42,32 @@ document.addEventListener('DOMContentLoaded', () => {
     // ─── Target type icon detection ───
     targetInput.addEventListener('input', () => {
         const val = targetInput.value.trim();
+        targetInput.removeAttribute('aria-invalid');
+        targetError.classList.add('hidden');
         if (val.includes('@')) targetIcon.textContent = '📧';
         else if (/^\d+\.\d+\.\d+\.\d+$/.test(val)) targetIcon.textContent = '🔗';
         else if (val.includes('.')) targetIcon.textContent = '🌐';
         else targetIcon.textContent = '👤';
     });
 
+    apiKeyInput.addEventListener('input', () => {
+        apiKeyInput.removeAttribute('aria-invalid');
+        authError.classList.add('hidden');
+    });
+
     // ─── Auth ───
-    authBtn.addEventListener('click', async () => {
+    authForm.addEventListener('submit', async event => {
+        event.preventDefault();
         const key = apiKeyInput.value.trim();
-        if (!key) return showAuthError('Please enter an API key.');
+        if (!key) {
+            apiKeyInput.focus();
+            return showAuthError('Please enter an API key.');
+        }
 
         authBtn.disabled = true;
+        authForm.setAttribute('aria-busy', 'true');
+        apiKeyInput.removeAttribute('aria-invalid');
+        authError.classList.add('hidden');
         authBtn.querySelector('span').textContent = 'Verifying...';
 
         try {
@@ -62,29 +82,32 @@ document.addEventListener('DOMContentLoaded', () => {
             showAuthError('Connection failed.');
         } finally {
             authBtn.disabled = false;
+            authForm.removeAttribute('aria-busy');
             authBtn.querySelector('span').textContent = 'Authenticate';
         }
     });
 
-    apiKeyInput.addEventListener('keydown', e => { if (e.key === 'Enter') authBtn.click(); });
-
     logoutBtn.addEventListener('click', () => {
         sessionStorage.removeItem('api_key');
-        if (pollInterval) clearInterval(pollInterval);
+        stopPolling();
+        currentScanId = null;
         authSection.classList.remove('hidden');
         scanSection.classList.add('hidden');
         apiKeyInput.value = '';
         authError.classList.add('hidden');
+        apiKeyInput.focus();
     });
 
     function showAuthError(msg) {
         authError.textContent = msg;
         authError.classList.remove('hidden');
+        apiKeyInput.setAttribute('aria-invalid', 'true');
     }
 
     function showScanUI() {
         authSection.classList.add('hidden');
         scanSection.classList.remove('hidden');
+        requestAnimationFrame(() => targetInput.focus());
     }
 
     async function validateStoredSession(key) {
@@ -107,15 +130,28 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // ─── Scan ───
-    scanBtn.addEventListener('click', async () => {
+    scanForm.addEventListener('submit', async event => {
+        event.preventDefault();
         const target = targetInput.value.trim();
-        if (!target) return;
+        if (!target) {
+            targetInput.setAttribute('aria-invalid', 'true');
+            targetError.textContent = 'Enter a target before starting the scan.';
+            targetError.classList.remove('hidden');
+            targetInput.focus();
+            return;
+        }
+
+        stopPolling();
+        targetInput.removeAttribute('aria-invalid');
+        targetError.classList.add('hidden');
 
         scanBtn.disabled = true;
+        scanForm.setAttribute('aria-busy', 'true');
         scanBtn.querySelector('.btn-text').textContent = 'Scanning...';
         scanBtn.querySelector('.btn-loader').classList.remove('hidden');
         allFindings = [];
         resultsGrid.innerHTML = '';
+        resultsEmpty.classList.add('hidden');
         resultsNote.classList.add('hidden');
         resultsContainer.classList.add('hidden');
         statusContainer.classList.remove('hidden');
@@ -123,7 +159,8 @@ document.addEventListener('DOMContentLoaded', () => {
         statusBadge.querySelector('.pulse-dot').className = 'pulse-dot';
         scanTargetDisplay.textContent = target;
         progressFill.className = 'progress-fill active';
-        statTotal.textContent = statHigh.textContent = statMedium.textContent = statInfo.textContent = '0';
+        progressBar.setAttribute('aria-valuetext', 'Scan is initializing');
+        statTotal.textContent = statCritical.textContent = statHigh.textContent = statMedium.textContent = statInfo.textContent = '0';
 
         try {
             const res = await fetch('/api/scan', { method: 'POST', headers: headers(), body: JSON.stringify({ target }) });
@@ -134,35 +171,51 @@ document.addEventListener('DOMContentLoaded', () => {
             }
             const data = await res.json();
             currentScanId = data.scan_id;
-            pollInterval = setInterval(pollStatus, 2000);
+            schedulePoll(0);
         } catch (error) {
             statusText.textContent = error.message;
             statusBadge.querySelector('.pulse-dot').className = 'pulse-dot failed';
             progressFill.className = 'progress-fill';
+            progressBar.setAttribute('aria-valuetext', `Scan failed: ${error.message}`);
             resetScanBtn();
         }
     });
 
-    targetInput.addEventListener('keydown', e => { if (e.key === 'Enter') scanBtn.click(); });
-
     function resetScanBtn() {
         scanBtn.disabled = false;
+        scanForm.removeAttribute('aria-busy');
         scanBtn.querySelector('.btn-text').textContent = 'Start Scan';
         scanBtn.querySelector('.btn-loader').classList.add('hidden');
     }
 
+    function stopPolling() {
+        if (pollTimer) clearTimeout(pollTimer);
+        pollTimer = null;
+    }
+
+    function schedulePoll(delay = 2000) {
+        stopPolling();
+        pollTimer = setTimeout(pollStatus, delay);
+    }
+
     async function pollStatus() {
         if (!currentScanId) return;
+        let shouldContinue = true;
         try {
             const sRes = await fetch(`/api/scans/${currentScanId}`, { headers: { 'X-API-Key': sessionStorage.getItem('api_key') } });
-            if (sRes.status === 401) return location.reload();
+            if (sRes.status === 401) {
+                shouldContinue = false;
+                return location.reload();
+            }
             if (!sRes.ok) return;
             const sData = await sRes.json();
             const status = (sData.status || '').toLowerCase();
             statusText.textContent = status;
+            progressBar.setAttribute('aria-valuetext', `Scan status: ${status || 'unknown'}`);
 
             if (status === 'completed' || status === 'failed') {
-                clearInterval(pollInterval);
+                shouldContinue = false;
+                stopPolling();
                 progressFill.className = 'progress-fill done';
                 statusBadge.querySelector('.pulse-dot').className = `pulse-dot ${status}`;
                 resetScanBtn();
@@ -181,12 +234,19 @@ document.addEventListener('DOMContentLoaded', () => {
                 updatePluginFilter();
                 renderFindings();
             }
-        } catch (e) { console.error(e); }
+        } catch (e) {
+            statusText.textContent = 'Connection interrupted — retrying';
+            progressBar.setAttribute('aria-valuetext', 'Connection interrupted; retrying');
+            console.error(e);
+        } finally {
+            if (shouldContinue && currentScanId) schedulePoll();
+        }
     }
 
     // ─── Stats ───
     function updateStats() {
         statTotal.textContent = allFindings.length;
+        statCritical.textContent = allFindings.filter(f => sev(f) === 'critical').length;
         statHigh.textContent = allFindings.filter(f => sev(f) === 'high').length;
         statMedium.textContent = allFindings.filter(f => sev(f) === 'medium').length;
         statInfo.textContent = allFindings.filter(f => sev(f) === 'info' || sev(f) === 'low').length;
@@ -216,7 +276,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // ─── Render Findings ───
     function renderFindings() {
-        if (allFindings.length === 0) return;
         resultsContainer.classList.remove('hidden');
         resultsGrid.innerHTML = '';
 
@@ -229,6 +288,10 @@ document.addEventListener('DOMContentLoaded', () => {
             return true;
         });
 
+        resultsEmpty.textContent = allFindings.length === 0
+            ? 'No findings have been reported yet.'
+            : 'No findings match the selected filters.';
+        resultsEmpty.classList.toggle('hidden', filtered.length !== 0);
         filtered.forEach(f => resultsGrid.appendChild(createFindingCard(f)));
     }
 
@@ -240,7 +303,7 @@ document.addEventListener('DOMContentLoaded', () => {
     };
 
     function createFindingCard(f) {
-        const card = document.createElement('div');
+        const card = document.createElement('article');
         card.className = 'finding-card';
         const severity = sev(f);
         const icon = pluginIcons[f.plugin_name] || '📋';
@@ -258,7 +321,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     <span class="severity-badge severity-${severity}">${safeSeverity}</span>
                 </div>
             </div>
-            <div class="finding-type">${findingType}</div>
+                <h3 class="finding-type">${findingType}</h3>
             <div class="finding-body">${renderData(f)}</div>
         `;
         return card;
@@ -365,7 +428,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
         // Exposed files
         if (f.finding_type === 'exposed_files') {
-            return `<ul class="finding-list">${(d.exposed_paths || []).map(p => `<li>📂 <a href="http://${esc(d.target || '')}${esc(p)}" target="_blank" rel="noopener">${esc(p)}</a></li>`).join('')}</ul>`;
+            return `<ul class="finding-list">${(d.exposed_paths || []).map(p => {
+                const href = safeHttpUrl(`http://${d.target || ''}${p}`);
+                return `<li>📂 ${href ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(p)}</a>` : esc(p)}</li>`;
+            }).join('')}</ul>`;
         }
 
         // DNS records

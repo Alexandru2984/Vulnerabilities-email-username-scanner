@@ -1,5 +1,6 @@
 /* ─── Design Tokens ─── */
 :root {
+    color-scheme: dark;
     --bg-primary: #0a0e17;
     --bg-secondary: #111827;
     --bg-card: rgba(17, 24, 39, 0.7);
@@ -14,6 +15,7 @@
     --green: #22c55e;
     --green-glow: rgba(34, 197, 94, 0.2);
     --red: #ef4444;
+    --critical: #fb7185;
     --red-glow: rgba(239, 68, 68, 0.2);
     --yellow: #f59e0b;
     --yellow-glow: rgba(245, 158, 11, 0.2);
@@ -38,6 +40,36 @@ body {
     line-height: 1.6;
     min-height: 100vh;
     overflow-x: hidden;
+}
+
+button, input, select { font: inherit; }
+
+.skip-link {
+    position: fixed;
+    top: 0.75rem;
+    left: 0.75rem;
+    z-index: 100;
+    padding: 0.65rem 1rem;
+    border-radius: var(--radius-sm);
+    background: #fff;
+    color: #111827;
+    font-weight: 700;
+    transform: translateY(-160%);
+    transition: transform 0.15s ease;
+}
+
+.skip-link:focus { transform: translateY(0); }
+
+.sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
 }
 
 /* ─── Animated Background ─── */
@@ -69,10 +101,20 @@ body {
     flex-direction: column;
 }
 
+main {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+}
+
 /* ─── Header ─── */
 header {
     padding: 1.5rem 0;
     margin-bottom: 1rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
 }
 
 .logo {
@@ -108,6 +150,18 @@ h1 {
     color: var(--text-muted);
     letter-spacing: 0.05em;
     text-transform: uppercase;
+}
+
+.private-badge {
+    padding: 0.35rem 0.7rem;
+    border: 1px solid rgba(34, 197, 94, 0.25);
+    border-radius: 999px;
+    background: rgba(34, 197, 94, 0.08);
+    color: #86efac;
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    white-space: nowrap;
 }
 
 /* ─── Glass Card ─── */
@@ -164,9 +218,21 @@ h1 {
 }
 
 .input-group {
-    display: flex;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
     gap: 0.5rem;
 }
+
+.input-group label,
+.input-wrapper > label {
+    display: block;
+    color: var(--text-secondary);
+    font-size: 0.8rem;
+    font-weight: 650;
+    text-align: left;
+}
+
+.input-group label { grid-column: 1 / -1; }
 
 .auth-hint {
     margin-top: 1.2rem;
@@ -206,11 +272,17 @@ input[type="password"] {
     font-size: 0.9rem;
     outline: none;
     transition: border-color 0.2s, box-shadow 0.2s;
+    min-width: 0;
 }
 
 input:focus {
     border-color: var(--accent);
     box-shadow: 0 0 0 3px var(--accent-glow);
+}
+
+:where(a, button, input, select):focus-visible {
+    outline: 3px solid #a5b4fc;
+    outline-offset: 3px;
 }
 
 input::placeholder {
@@ -232,6 +304,8 @@ input::placeholder {
     cursor: pointer;
     transition: all 0.2s;
     white-space: nowrap;
+    min-height: 44px;
+    justify-content: center;
 }
 
 .btn-primary {
@@ -308,6 +382,7 @@ input::placeholder {
     display: flex;
     gap: 0.8rem;
     margin-bottom: 1rem;
+    align-items: flex-start;
 }
 
 .input-wrapper {
@@ -318,7 +393,7 @@ input::placeholder {
 .input-icon {
     position: absolute;
     left: 0.8rem;
-    top: 50%;
+    top: 2.55rem;
     transform: translateY(-50%);
     font-size: 1.1rem;
     pointer-events: none;
@@ -328,6 +403,20 @@ input::placeholder {
 .input-wrapper input {
     width: 100%;
     padding-left: 2.5rem;
+    margin-top: 0.35rem;
+}
+
+.field-help {
+    margin-top: 0.45rem;
+    color: var(--text-muted);
+    font-size: 0.75rem;
+}
+
+.field-error { margin-top: 0.35rem; }
+
+.btn-scan {
+    align-self: flex-start;
+    margin-top: 1.5rem;
 }
 
 .target-types {
@@ -394,6 +483,8 @@ input::placeholder {
     background: rgba(99, 102, 241, 0.1);
     padding: 0.3rem 0.7rem;
     border-radius: var(--radius-sm);
+    max-width: min(100%, 34rem);
+    overflow-wrap: anywhere;
 }
 
 /* ─── Progress Bar ─── */
@@ -428,7 +519,7 @@ input::placeholder {
 /* ─── Stats Row ─── */
 .stats-row {
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(5, minmax(0, 1fr));
     gap: 0.8rem;
 }
 
@@ -455,6 +546,7 @@ input::placeholder {
 }
 
 .stat-high { color: var(--red); }
+.stat-critical { color: var(--critical); }
 .stat-medium { color: var(--yellow); }
 .stat-info { color: var(--text-secondary); }
 
@@ -485,6 +577,8 @@ input::placeholder {
     font-size: 0.8rem;
     outline: none;
     cursor: pointer;
+    min-height: 44px;
+    max-width: 16rem;
 }
 
 .select-filter:focus { border-color: var(--accent); }
@@ -493,6 +587,14 @@ input::placeholder {
     margin: -0.3rem 0 1rem;
     color: var(--yellow);
     font-size: 0.85rem;
+}
+
+.empty-state {
+    padding: 2rem 1rem;
+    border: 1px dashed var(--border-hover);
+    border-radius: var(--radius);
+    color: var(--text-secondary);
+    text-align: center;
 }
 
 /* ─── Finding Cards ─── */
@@ -509,6 +611,8 @@ input::placeholder {
     padding: 1.2rem 1.5rem;
     transition: border-color 0.2s, transform 0.2s;
     animation: fadeIn 0.3s ease;
+    content-visibility: auto;
+    contain-intrinsic-size: 240px;
 }
 
 .finding-card:hover {
@@ -564,6 +668,7 @@ input::placeholder {
 }
 
 .severity-high { background: var(--red-glow); color: var(--red); border: 1px solid rgba(239,68,68,0.3); }
+.severity-critical { background: rgba(251,113,133,0.18); color: var(--critical); border: 1px solid rgba(251,113,133,0.4); }
 .severity-medium { background: var(--yellow-glow); color: var(--yellow); border: 1px solid rgba(245,158,11,0.3); }
 .severity-low { background: var(--blue-glow); color: var(--blue); border: 1px solid rgba(59,130,246,0.3); }
 .severity-info { background: rgba(148,163,184,0.1); color: var(--text-secondary); border: 1px solid rgba(148,163,184,0.2); }
@@ -616,6 +721,7 @@ input::placeholder {
     font-size: 0.8rem;
     word-break: break-all;
     text-align: right;
+    overflow-wrap: anywhere;
 }
 
 .finding-list {
@@ -661,7 +767,9 @@ footer p {
 
 /* ─── Mobile Responsive ─── */
 @media (max-width: 768px) {
-    .container { padding: 1rem; }
+    .container {
+        padding: max(1rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right)) max(1rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
+    }
 
     .glass-card { padding: 1.5rem; }
 
@@ -671,28 +779,56 @@ footer p {
         flex-direction: column;
     }
 
-    .btn-scan { width: 100%; justify-content: center; }
+    .btn-scan { width: 100%; margin-top: 0; }
 
     .status-header { flex-direction: column; gap: 0.5rem; }
 
-    .stats-row { grid-template-columns: repeat(2, 1fr); }
+    .stats-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 
     .results-header { flex-direction: column; align-items: flex-start; }
 
     .results-controls { width: 100%; }
-    .select-filter { flex: 1; }
+    .select-filter { flex: 1; min-width: 0; max-width: none; }
 
     .finding-top { flex-direction: column; align-items: flex-start; }
     .finding-row { flex-direction: column; gap: 0.2rem; }
     .finding-value { text-align: left; }
 
-    .input-group { flex-direction: column; }
+    .input-group { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (max-width: 480px) {
+    header { align-items: flex-start; padding-top: 0.75rem; }
+    .private-badge { font-size: 0.65rem; }
     .logo-icon { width: 42px; height: 42px; font-size: 1.5rem; }
     h1 { font-size: 1.1rem; }
+    .subtitle { display: none; }
+    .glass-card { padding: 1rem; }
+    .auth-section { padding: 0.5rem 0 1.5rem; }
+    input[type="text"], input[type="password"] { font-size: 1rem; }
+    .scan-header { align-items: flex-start; gap: 0.75rem; }
+    .results-controls { flex-direction: column; }
+    .select-filter { width: 100%; }
     .target-types { gap: 0.3rem; }
     .tag { font-size: 0.65rem; }
     .stat-value { font-size: 1.2rem; }
+    .finding-card { padding: 1rem; }
+    .finding-body { padding: 0.75rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+    }
+    .progress-fill.active { width: 55%; }
+}
+
+@media (forced-colors: active) {
+    .glass-card,
+    .finding-card,
+    .stat { border: 1px solid CanvasText; }
+    .btn { border: 1px solid ButtonText; }
 }
