@@ -3,11 +3,14 @@ use crate::plugins::{TargetType, get_all_plugins};
 use chrono::Utc;
 use futures::StreamExt;
 use regex::Regex;
+use reqwest::{Client, redirect::Policy};
+use serde::de::DeserializeOwned;
 use sqlx::PgPool;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use tokio::sync::{Semaphore, mpsc};
+use tokio::task::JoinSet;
 use tracing::{error, info, instrument, warn};
 use uuid::Uuid;
 
@@ -124,15 +127,18 @@ impl Engine {
 
         let target_arc = Arc::new(target);
 
-        // Spawn each plugin
-        let mut handles = vec![];
+        // JoinSet provides structured cancellation: dropping `run_plugins` when
+        // the global timeout fires aborts every still-running plugin task. Plain
+        // JoinHandles would detach here and continue consuming network/CPU after
+        // the scan slot had already been released.
+        let mut plugin_tasks = JoinSet::new();
         for plugin in plugins {
             let tx_clone = tx.clone();
             let target_clone = target_arc.clone();
             let scan_id_clone = scan_id;
             let ip_clone = resolved_ip;
 
-            let handle = tokio::spawn(async move {
+            plugin_tasks.spawn(async move {
                 if let Err(e) = plugin
                     .run(
                         scan_id_clone,
@@ -146,7 +152,6 @@ impl Engine {
                     error!(plugin = plugin.name(), "Plugin failed: {}", e);
                 }
             });
-            handles.push(handle);
         }
 
         // Drop original tx so receiver will close when all clones are dropped
@@ -175,9 +180,12 @@ impl Engine {
             }
         }
 
-        // Wait for all plugins to finish
-        for handle in handles {
-            let _ = handle.await;
+        // Tasks have released their senders before the receiver closes. Join
+        // them to surface panics while retaining JoinSet's abort-on-drop safety.
+        while let Some(result) = plugin_tasks.join_next().await {
+            if let Err(e) = result {
+                error!("Plugin task failed to join: {}", e);
+            }
         }
 
         // Update scan status to completed
@@ -614,28 +622,39 @@ pub async fn is_safe_target(target: &str) -> anyhow::Result<Option<IpAddr>> {
     }
 }
 
-/// Format a resolved IP address for use as the host portion of a URL.
-/// IPv6 addresses must be wrapped in brackets per RFC 3986, otherwise the
-/// URL parser treats the colons as a host:port separator and the request fails.
-pub fn url_host(ip: IpAddr) -> String {
-    match ip {
-        IpAddr::V4(v4) => v4.to_string(),
-        IpAddr::V6(v6) => format!("[{}]", v6),
+/// Build an HTTP client pinned to the IP that passed SSRF validation while
+/// keeping the original hostname in the URL. This preserves TLS SNI and HTTP
+/// virtual-host routing without a second DNS lookup (DNS-rebinding safe).
+pub fn build_pinned_http_client(
+    hostname: &str,
+    resolved_ip: IpAddr,
+    request_timeout: Duration,
+    accept_invalid_certs: bool,
+) -> anyhow::Result<Client> {
+    let mut builder = Client::builder()
+        .timeout(request_timeout)
+        .connect_timeout(Duration::from_secs(5))
+        .redirect(Policy::none())
+        .resolve(hostname, SocketAddr::new(resolved_ip, 0));
+
+    if accept_invalid_certs {
+        builder = builder.danger_accept_invalid_certs(true);
     }
+
+    Ok(builder.build()?)
 }
 
-/// Read response body with a size limit to prevent memory exhaustion DoS.
-/// Returns the body as a string, or an error if it exceeds max_size.
-pub async fn read_body_limited(
+/// Read response bytes with a hard post-decompression limit.
+pub async fn read_bytes_limited(
     response: reqwest::Response,
     max_size: usize,
-) -> anyhow::Result<String> {
-    let content_length = response.content_length().unwrap_or(0) as usize;
-    if content_length > max_size {
+) -> anyhow::Result<Vec<u8>> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > max_size as u64)
+    {
         return Err(anyhow::anyhow!(
-            "Response body too large: {} bytes (max: {})",
-            content_length,
-            max_size
+            "Response body exceeds the configured {max_size}-byte limit."
         ));
     }
 
@@ -644,35 +663,73 @@ pub async fn read_body_limited(
 
     while let Some(chunk) = stream.next().await {
         let chunk = chunk?;
-        if body.len() + chunk.len() > max_size {
+        let next_len = body
+            .len()
+            .checked_add(chunk.len())
+            .ok_or_else(|| anyhow::anyhow!("Response body length overflow."))?;
+        if next_len > max_size {
             return Err(anyhow::anyhow!(
-                "Response body too large: {} bytes (max: {})",
-                body.len() + chunk.len(),
-                max_size
+                "Response body exceeds the configured {max_size}-byte limit."
             ));
         }
         body.extend_from_slice(&chunk);
     }
 
+    Ok(body)
+}
+
+/// Deserialize JSON only after enforcing a streaming response-size limit.
+pub async fn read_json_limited<T: DeserializeOwned>(
+    response: reqwest::Response,
+    max_size: usize,
+) -> anyhow::Result<T> {
+    let body = read_bytes_limited(response, max_size).await?;
+    serde_json::from_slice(&body).map_err(|e| anyhow::anyhow!("Invalid JSON response: {e}"))
+}
+
+/// Read response body with a size limit to prevent memory exhaustion DoS.
+/// Returns the body as a string, or an error if it exceeds max_size.
+pub async fn read_body_limited(
+    response: reqwest::Response,
+    max_size: usize,
+) -> anyhow::Result<String> {
+    let body = read_bytes_limited(response, max_size).await?;
     Ok(String::from_utf8_lossy(&body).to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    #[test]
-    fn url_host_brackets_ipv6_only() {
-        assert_eq!(
-            url_host(IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))),
-            "93.184.216.34"
-        );
-        assert_eq!(
-            url_host(IpAddr::V6(Ipv6Addr::new(
-                0x2606, 0x2800, 0x220, 1, 0x248, 0x1893, 0x25c8, 0x1946
-            ))),
-            "[2606:2800:220:1:248:1893:25c8:1946]"
-        );
+    async fn local_response(raw_response: &'static str) -> reqwest::Response {
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0_u8; 1024];
+            let _ = socket.read(&mut request).await.unwrap();
+            socket.write_all(raw_response.as_bytes()).await.unwrap();
+        });
+
+        reqwest::Client::new()
+            .get(format!("http://{addr}"))
+            .send()
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn response_limit_rejects_chunked_body_without_content_length() {
+        let response = local_response(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
+        )
+        .await;
+
+        assert!(read_body_limited(response, 4).await.is_err());
     }
 
     #[test]

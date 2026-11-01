@@ -1,9 +1,8 @@
 use super::{Plugin, TargetType};
-use crate::core::read_body_limited;
+use crate::core::{build_pinned_http_client, read_body_limited};
 use crate::models::{Finding, FindingSeverity};
 use async_trait::async_trait;
 use chrono::Utc;
-use reqwest::{Client, redirect::Policy};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tracing::info;
@@ -36,11 +35,9 @@ impl Plugin for FuzzerPlugin {
 
         info!(plugin = "fuzzer", domain = %domain, "Fuzzing sensitive file paths");
 
-        let client = Client::builder()
-            .timeout(Duration::from_secs(5))
-            .redirect(Policy::none())
-            .danger_accept_invalid_certs(true) // Intentional for recon
-            .build()?;
+        let resolved_ip = resolved_ip
+            .ok_or_else(|| anyhow::anyhow!("Missing SSRF-validated IP for file audit."))?;
+        let client = build_pinned_http_client(&domain, resolved_ip, Duration::from_secs(5), true)?;
 
         // Common sensitive paths
         let paths = vec![
@@ -55,16 +52,12 @@ impl Plugin for FuzzerPlugin {
 
         let mut exposed_files = Vec::new();
 
-        // Use resolved IP with Host header to prevent DNS rebinding TOCTOU
-        let base_url = if let Some(ip) = resolved_ip {
-            format!("http://{}", crate::core::url_host(ip))
-        } else {
-            format!("http://{}", domain)
-        };
+        // The client's resolver is pinned to the already validated IP.
+        let base_url = format!("http://{}", domain);
 
         for path in paths {
             let url = format!("{}{}", base_url, path);
-            let request = client.get(&url).header("Host", &domain); // Set Host header for virtual hosting
+            let request = client.get(&url);
 
             if let Ok(res) = request.send().await
                 && res.status() == reqwest::StatusCode::OK

@@ -1,9 +1,8 @@
 use super::{Plugin, TargetType};
-use crate::core::read_body_limited;
+use crate::core::{build_pinned_http_client, read_body_limited};
 use crate::models::{Finding, FindingSeverity};
 use async_trait::async_trait;
 use chrono::Utc;
-use reqwest::{Client, redirect::Policy};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tracing::info;
@@ -36,24 +35,20 @@ impl Plugin for HttpPlugin {
 
         info!(plugin = "http_probe", domain = %domain, "Probing HTTP/HTTPS");
 
-        let client = Client::builder()
-            .timeout(Duration::from_secs(10))
-            .redirect(Policy::none()) // Prevent SSRF via redirect
-            .danger_accept_invalid_certs(true) // Intentional for recon — accept invalid certs
-            .build()?;
-
-        // Use resolved IP to prevent DNS rebinding TOCTOU
-        let host_target = if let Some(ip) = resolved_ip {
-            crate::core::url_host(ip)
-        } else {
-            domain.clone()
-        };
+        let resolved_ip = resolved_ip
+            .ok_or_else(|| anyhow::anyhow!("Missing SSRF-validated IP for HTTP probe."))?;
+        let client = build_pinned_http_client(
+            &domain,
+            resolved_ip,
+            Duration::from_secs(10),
+            true, // Recon must observe hosts even when their certificate is invalid.
+        )?;
 
         let schemes = vec!["http", "https"];
 
         for scheme in schemes {
-            let url = format!("{}://{}", scheme, host_target);
-            let request = client.get(&url).header("Host", &domain); // Host header for virtual hosting
+            let url = format!("{}://{}", scheme, domain);
+            let request = client.get(&url);
 
             if let Ok(res) = request.send().await {
                 let status = res.status().as_u16();

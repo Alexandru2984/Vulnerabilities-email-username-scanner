@@ -1,8 +1,8 @@
 use super::{Plugin, TargetType};
+use crate::core::build_pinned_http_client;
 use crate::models::{Finding, FindingSeverity};
 use async_trait::async_trait;
 use chrono::Utc;
-use reqwest::{Client, redirect::Policy};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tracing::info;
@@ -71,27 +71,19 @@ impl Plugin for SecurityHeadersPlugin {
 
         info!(plugin = "security_headers", domain = %domain, "Checking security headers");
 
-        let client = Client::builder()
-            .timeout(Duration::from_secs(10))
-            .redirect(Policy::none())
-            .danger_accept_invalid_certs(true)
-            .build()?;
-
-        let host_target = if let Some(ip) = resolved_ip {
-            crate::core::url_host(ip)
-        } else {
-            domain.clone()
-        };
+        let resolved_ip = resolved_ip
+            .ok_or_else(|| anyhow::anyhow!("Missing SSRF-validated IP for header audit."))?;
+        let client = build_pinned_http_client(&domain, resolved_ip, Duration::from_secs(10), true)?;
 
         // Check HTTPS first, fall back to HTTP
-        let url = format!("https://{}", host_target);
-        let request = client.get(&url).header("Host", &domain);
+        let url = format!("https://{}", domain);
+        let request = client.get(&url);
 
         let res = match request.send().await {
             Ok(r) => r,
             Err(_) => {
-                let http_url = format!("http://{}", host_target);
-                match client.get(&http_url).header("Host", &domain).send().await {
+                let http_url = format!("http://{}", domain);
+                match client.get(&http_url).send().await {
                     Ok(r) => r,
                     Err(_) => return Ok(()),
                 }

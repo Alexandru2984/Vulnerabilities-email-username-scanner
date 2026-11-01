@@ -1,8 +1,9 @@
 use super::{Plugin, TargetType};
+use crate::core::read_json_limited;
 use crate::models::{Finding, FindingSeverity};
 use async_trait::async_trait;
 use chrono::Utc;
-use reqwest::Client;
+use reqwest::{Client, redirect::Policy};
 use serde::Deserialize;
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -10,6 +11,8 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 pub struct EmailBreachPlugin;
+
+const BREACH_API_MAX_BODY: usize = 512 * 1024;
 
 #[derive(Deserialize, Debug)]
 struct XonResponse {
@@ -37,7 +40,11 @@ impl Plugin for EmailBreachPlugin {
 
         info!(plugin = "email_breach", email = %email, "Checking breach databases");
 
-        let client = Client::builder().timeout(Duration::from_secs(15)).build()?;
+        let client = Client::builder()
+            .timeout(Duration::from_secs(15))
+            .connect_timeout(Duration::from_secs(5))
+            .redirect(Policy::none())
+            .build()?;
 
         // URL-encode the email for safe query
         let encoded_email = urlencoding::encode(&email);
@@ -57,7 +64,7 @@ impl Plugin for EmailBreachPlugin {
             return Ok(());
         }
 
-        if let Ok(data) = res.json::<XonResponse>().await
+        if let Ok(data) = read_json_limited::<XonResponse>(res, BREACH_API_MAX_BODY).await
             && let Some(breaches_array) = data.breaches
         {
             let mut flat_breaches = Vec::new();

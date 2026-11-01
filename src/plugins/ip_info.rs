@@ -1,14 +1,17 @@
 use super::{Plugin, TargetType};
+use crate::core::read_json_limited;
 use crate::models::{Finding, FindingSeverity};
 use async_trait::async_trait;
 use chrono::Utc;
-use reqwest::Client;
+use reqwest::{Client, redirect::Policy};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tracing::info;
 use uuid::Uuid;
 
 pub struct IpInfoPlugin;
+
+const IP_INFO_MAX_BODY: usize = 256 * 1024;
 
 #[async_trait]
 impl Plugin for IpInfoPlugin {
@@ -32,7 +35,11 @@ impl Plugin for IpInfoPlugin {
 
         info!(plugin = "ip_info", domain = %domain, "Fetching IP intelligence");
 
-        let client = Client::builder().timeout(Duration::from_secs(10)).build()?;
+        let client = Client::builder()
+            .timeout(Duration::from_secs(10))
+            .connect_timeout(Duration::from_secs(5))
+            .redirect(Policy::none())
+            .build()?;
 
         // Use resolved IP if available (more accurate + prevents DNS rebinding)
         let query_target = if let Some(ip) = resolved_ip {
@@ -45,7 +52,7 @@ impl Plugin for IpInfoPlugin {
         // is not leaked in cleartext the way an HTTP geo-IP endpoint would.
         let url = format!("https://ipwho.is/{}", query_target);
         if let Ok(res) = client.get(&url).send().await
-            && let Ok(data) = res.json::<serde_json::Value>().await
+            && let Ok(data) = read_json_limited::<serde_json::Value>(res, IP_INFO_MAX_BODY).await
             && data.get("success").and_then(|s| s.as_bool()) == Some(true)
         {
             let connection = data.get("connection");

@@ -1,4 +1,5 @@
 use super::{Plugin, TargetType};
+use crate::core::read_body_limited;
 use crate::models::{Finding, FindingSeverity};
 use async_trait::async_trait;
 use chrono::Utc;
@@ -28,6 +29,7 @@ struct SherlockSite {
 
 /// Max body to read for false-positive detection (50 KB)
 const FP_MAX_BODY: usize = 50 * 1024;
+const USERNAME_REQUEST_CONCURRENCY: usize = 20;
 
 /// Common "not found" indicators in response bodies
 const NOT_FOUND_INDICATORS: &[&str] = &[
@@ -87,6 +89,7 @@ impl Plugin for UsernameFootprintPlugin {
 
         let client = Client::builder()
             .timeout(Duration::from_secs(10))
+            .connect_timeout(Duration::from_secs(5))
             .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
             .redirect(Policy::none())
             .build()?;
@@ -139,17 +142,21 @@ impl Plugin for UsernameFootprintPlugin {
                 async move {
                     if let Ok(res) = client.get(&probe_url).send().await {
                         let status = res.status().as_u16();
-                        let body_len = res.bytes().await.map(|b| b.len()).unwrap_or(0);
-                        probe_results
-                            .lock()
-                            .await
-                            .insert(site_name, ProbeResult { status, body_len });
+                        if let Ok(body) = read_body_limited(res, FP_MAX_BODY).await {
+                            probe_results.lock().await.insert(
+                                site_name,
+                                ProbeResult {
+                                    status,
+                                    body_len: body.len(),
+                                },
+                            );
+                        }
                     }
                 }
             })
             .collect();
 
-        let mut stream = stream::iter(probe_tasks).buffer_unordered(50);
+        let mut stream = stream::iter(probe_tasks).buffer_unordered(USERNAME_REQUEST_CONCURRENCY);
         while stream.next().await.is_some() {}
 
         let probe_data = probe_results.lock().await.clone();
@@ -183,8 +190,8 @@ impl Plugin for UsernameFootprintPlugin {
                 }
 
                 // Read body for content-based verification
-                let body = match res.bytes().await {
-                    Ok(b) if b.len() <= FP_MAX_BODY => String::from_utf8_lossy(&b).to_string(),
+                let body = match read_body_limited(res, FP_MAX_BODY).await {
+                    Ok(body) => body,
                     _ => return,
                 };
 
@@ -240,7 +247,7 @@ impl Plugin for UsernameFootprintPlugin {
             });
         }
 
-        let mut stream = stream::iter(tasks).buffer_unordered(50);
+        let mut stream = stream::iter(tasks).buffer_unordered(USERNAME_REQUEST_CONCURRENCY);
         while stream.next().await.is_some() {}
 
         Ok(())
