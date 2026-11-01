@@ -69,7 +69,7 @@ impl Plugin for SecurityHeadersPlugin {
             TargetType::Username => return Ok(()),
         };
 
-        info!(plugin = "security_headers", domain = %domain, "Checking security headers");
+        info!(plugin = "security_headers", scan_id = %scan_id, "Checking security headers");
 
         let resolved_ip = resolved_ip
             .ok_or_else(|| anyhow::anyhow!("Missing SSRF-validated IP for header audit."))?;

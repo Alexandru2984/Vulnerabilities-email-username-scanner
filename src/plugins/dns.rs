@@ -31,7 +31,7 @@ impl Plugin for DnsPlugin {
             TargetType::Username => return Ok(()),
         };
 
-        info!(plugin = "dns_info", domain = %domain, "Running DNS lookup");
+        info!(plugin = "dns_info", scan_id = %scan_id, "Running DNS lookup");
 
         let resolver = TokioResolver::builder_with_config(
             ResolverConfig::default(),

@@ -33,7 +33,7 @@ impl Plugin for HttpPlugin {
             TargetType::Username => return Ok(()),
         };
 
-        info!(plugin = "http_probe", domain = %domain, "Probing HTTP/HTTPS");
+        info!(plugin = "http_probe", scan_id = %scan_id, "Probing HTTP/HTTPS");
 
         let resolved_ip = resolved_ip
             .ok_or_else(|| anyhow::anyhow!("Missing SSRF-validated IP for HTTP probe."))?;

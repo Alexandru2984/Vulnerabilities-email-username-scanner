@@ -37,12 +37,12 @@ impl Plugin for PortScannerPlugin {
         let ip = match resolved_ip {
             Some(ip) => ip,
             None => {
-                info!(plugin = "port_scanner", domain = %domain, "Skipping: no resolved IP available");
+                info!(plugin = "port_scanner", scan_id = %scan_id, "Skipping: no resolved IP available");
                 return Ok(());
             }
         };
 
-        info!(plugin = "port_scanner", domain = %domain, ip = %ip, "Scanning common ports");
+        info!(plugin = "port_scanner", scan_id = %scan_id, "Scanning common ports");
 
         let ports: Vec<u16> = vec![
             21, 22, 25, 53, 80, 110, 143, 443, 3306, 3389, 5432, 8080, 8443,

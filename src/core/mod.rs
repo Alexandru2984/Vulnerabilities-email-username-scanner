@@ -47,7 +47,7 @@ impl Engine {
         }
     }
 
-    #[instrument(skip(self))]
+    #[instrument(skip_all)]
     pub async fn start_scan(&self, target: String) -> anyhow::Result<Uuid> {
         // Step 1: Validate input format
         let target = target.trim().to_string();
@@ -77,7 +77,7 @@ impl Engine {
         .execute(&self.pool)
         .await?;
 
-        info!(scan_id = %scan_id, target = %target, "Started scan");
+        info!(scan_id = %scan_id, "Started scan");
 
         // Step 4: Spawn worker with global timeout
         let pool_clone = self.pool.clone();
@@ -123,7 +123,7 @@ impl Engine {
 
         let target_type = classify_target(&target);
 
-        info!(target = %target, target_type = ?target_type, "Target classified");
+        info!(scan_id = %scan_id, target_type = ?target_type, "Target classified");
 
         let target_arc = Arc::new(target);
 
@@ -605,20 +605,14 @@ pub async fn is_safe_target(target: &str) -> anyhow::Result<Option<IpAddr>> {
             // Return the first safe IP for plugins to use (prevents TOCTOU).
             Ok(Some(all_addrs[0].ip()))
         }
-        Ok(Err(e)) => {
+        Ok(Err(_)) => {
             if target_type == TargetType::Email {
-                Err(anyhow::anyhow!(
-                    "DNS resolution failed for email domain: {}",
-                    e
-                ))
+                Err(anyhow::anyhow!("DNS resolution failed for email domain."))
             } else {
-                Err(anyhow::anyhow!("DNS resolution failed for target: {}", e))
+                Err(anyhow::anyhow!("DNS resolution failed for target."))
             }
         }
-        Err(_elapsed) => Err(anyhow::anyhow!(
-            "DNS resolution timed out for target after {:?}.",
-            DNS_LOOKUP_TIMEOUT
-        )),
+        Err(_elapsed) => Err(anyhow::anyhow!("DNS resolution timed out for target.")),
     }
 }
 

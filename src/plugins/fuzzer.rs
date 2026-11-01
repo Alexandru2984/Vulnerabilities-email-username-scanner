@@ -33,7 +33,7 @@ impl Plugin for FuzzerPlugin {
             TargetType::Username => return Ok(()),
         };
 
-        info!(plugin = "fuzzer", domain = %domain, "Fuzzing sensitive file paths");
+        info!(plugin = "fuzzer", scan_id = %scan_id, "Fuzzing sensitive file paths");
 
         let resolved_ip = resolved_ip
             .ok_or_else(|| anyhow::anyhow!("Missing SSRF-validated IP for file audit."))?;

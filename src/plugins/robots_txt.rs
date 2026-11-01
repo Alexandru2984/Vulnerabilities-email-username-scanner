@@ -55,7 +55,7 @@ impl Plugin for RobotsTxtPlugin {
             TargetType::Username => return Ok(()),
         };
 
-        info!(plugin = "robots_txt", domain = %domain, "Fetching robots.txt");
+        info!(plugin = "robots_txt", scan_id = %scan_id, "Fetching robots.txt");
 
         let resolved_ip = resolved_ip
             .ok_or_else(|| anyhow::anyhow!("Missing SSRF-validated IP for robots audit."))?;

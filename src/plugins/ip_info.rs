@@ -33,7 +33,7 @@ impl Plugin for IpInfoPlugin {
             TargetType::Username => return Ok(()),
         };
 
-        info!(plugin = "ip_info", domain = %domain, "Fetching IP intelligence");
+        info!(plugin = "ip_info", scan_id = %scan_id, "Fetching IP intelligence");
 
         let client = Client::builder()
             .timeout(Duration::from_secs(10))

@@ -40,12 +40,15 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// In-app rate limit for scan creation: requests allowed per client IP per window.
 const SCAN_RATE_LIMIT: u32 = 10;
 const SCAN_RATE_WINDOW: Duration = Duration::from_secs(60);
+const AUTH_FAILURE_RATE_LIMIT: u32 = 20;
+const AUTH_FAILURE_RATE_WINDOW: Duration = Duration::from_secs(5 * 60);
 
 struct AppState {
     engine: Arc<Engine>,
     pool: PgPool,
     api_key: String,
     scan_rate_limiter: RateLimiter,
+    auth_failure_rate_limiter: RateLimiter,
 }
 
 #[derive(Deserialize)]
@@ -62,14 +65,12 @@ struct ScanResponse {
 #[derive(Serialize)]
 struct HealthResponse {
     status: String,
-    version: String,
 }
 
 #[derive(Serialize)]
 struct ReadyResponse {
     status: String,
     database: String,
-    version: String,
 }
 
 #[derive(Serialize)]
@@ -95,6 +96,10 @@ fn build_router(pool: PgPool, api_key: String) -> Router {
         pool,
         api_key,
         scan_rate_limiter: RateLimiter::new(SCAN_RATE_LIMIT, SCAN_RATE_WINDOW),
+        auth_failure_rate_limiter: RateLimiter::new(
+            AUTH_FAILURE_RATE_LIMIT,
+            AUTH_FAILURE_RATE_WINDOW,
+        ),
     });
 
     // Public routes (no auth)
@@ -160,7 +165,19 @@ async fn auth_middleware(
             next.run(request).await
         }
         Some(_) => {
-            warn!("Invalid API key provided");
+            let ip = client_ip(&headers);
+            if !state.auth_failure_rate_limiter.check(ip, Instant::now()) {
+                warn!(client_ip = %ip, "Authentication failure rate limit exceeded");
+                return (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    Json(ErrorResponse {
+                        error: "Too many authentication attempts. Try again later.".to_string(),
+                    }),
+                )
+                    .into_response();
+            }
+
+            warn!(client_ip = %ip, "Invalid API key provided");
             (
                 StatusCode::UNAUTHORIZED,
                 Json(ErrorResponse {
@@ -169,13 +186,26 @@ async fn auth_middleware(
             )
                 .into_response()
         }
-        None => (
-            StatusCode::UNAUTHORIZED,
-            Json(ErrorResponse {
-                error: "Missing X-API-Key header.".to_string(),
-            }),
-        )
-            .into_response(),
+        None => {
+            let ip = client_ip(&headers);
+            if !state.auth_failure_rate_limiter.check(ip, Instant::now()) {
+                return (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    Json(ErrorResponse {
+                        error: "Too many authentication attempts. Try again later.".to_string(),
+                    }),
+                )
+                    .into_response();
+            }
+
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(ErrorResponse {
+                    error: "Missing X-API-Key header.".to_string(),
+                }),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -263,6 +293,22 @@ async fn security_headers_middleware(request: Request, next: Next) -> Response {
         HeaderName::from_static("permissions-policy"),
         HeaderValue::from_static("camera=(), microphone=(), geolocation=()"),
     );
+    headers.insert(
+        HeaderName::from_static("cross-origin-opener-policy"),
+        HeaderValue::from_static("same-origin"),
+    );
+    headers.insert(
+        HeaderName::from_static("cross-origin-resource-policy"),
+        HeaderValue::from_static("same-origin"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-permitted-cross-domain-policies"),
+        HeaderValue::from_static("none"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-robots-tag"),
+        HeaderValue::from_static("noindex, nofollow, noarchive, nosnippet"),
+    );
 
     if is_api {
         headers.insert(
@@ -286,7 +332,6 @@ async fn security_headers_middleware(request: Request, next: Next) -> Response {
 async fn health_check() -> Json<HealthResponse> {
     Json(HealthResponse {
         status: "ok".to_string(),
-        version: env!("CARGO_PKG_VERSION").to_string(),
     })
 }
 
@@ -309,7 +354,6 @@ async fn readiness_check(
     Ok(Json(ReadyResponse {
         status: "ready".to_string(),
         database: "ok".to_string(),
-        version: env!("CARGO_PKG_VERSION").to_string(),
     }))
 }
 
@@ -513,6 +557,10 @@ mod tests {
             res.headers().get(X_CONTENT_TYPE_OPTIONS).unwrap(),
             "nosniff"
         );
+        assert_eq!(
+            res.headers().get("x-robots-tag").unwrap(),
+            "noindex, nofollow, noarchive, nosnippet"
+        );
     }
 
     #[tokio::test]
@@ -554,5 +602,39 @@ mod tests {
         .await;
 
         assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn repeated_auth_failures_are_rate_limited() {
+        let app = test_app();
+
+        for _ in 0..AUTH_FAILURE_RATE_LIMIT {
+            let res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/api/auth/check")
+                        .header("x-api-key", "not-the-key")
+                        .header("x-real-ip", "203.0.113.10")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+        }
+
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/check")
+                    .header("x-api-key", "not-the-key")
+                    .header("x-real-ip", "203.0.113.10")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
     }
 }

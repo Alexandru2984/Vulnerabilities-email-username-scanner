@@ -40,7 +40,7 @@ impl Plugin for CrtShPlugin {
             TargetType::Username => return Ok(()),
         };
 
-        info!(plugin = "subdomain_crtsh", domain = %domain, "Querying Certificate Transparency logs");
+        info!(plugin = "subdomain_crtsh", scan_id = %scan_id, "Querying Certificate Transparency logs");
 
         // URL-encode the domain to prevent query parameter injection
         let domain = domain.to_ascii_lowercase();

@@ -32,7 +32,7 @@ impl Plugin for TechStackPlugin {
             TargetType::Username => return Ok(()),
         };
 
-        info!(plugin = "tech_stack", domain = %domain, "Detecting technology stack");
+        info!(plugin = "tech_stack", scan_id = %scan_id, "Detecting technology stack");
 
         let resolved_ip = resolved_ip
             .ok_or_else(|| anyhow::anyhow!("Missing SSRF-validated IP for stack detection."))?;

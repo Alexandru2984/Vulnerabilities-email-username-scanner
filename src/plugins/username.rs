@@ -85,7 +85,7 @@ impl Plugin for UsernameFootprintPlugin {
             TargetType::Domain => return Ok(()),
         };
 
-        info!(plugin = "username_footprint", username = %username, "Running Sherlock username engine");
+        info!(plugin = "username_footprint", scan_id = %scan_id, "Running Sherlock username engine");
 
         let client = Client::builder()
             .timeout(Duration::from_secs(10))

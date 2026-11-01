@@ -38,7 +38,7 @@ impl Plugin for EmailBreachPlugin {
             _ => return Ok(()), // Only run on emails
         };
 
-        info!(plugin = "email_breach", email = %email, "Checking breach databases");
+        info!(plugin = "email_breach", scan_id = %scan_id, "Checking breach databases");
 
         let client = Client::builder()
             .timeout(Duration::from_secs(15))
