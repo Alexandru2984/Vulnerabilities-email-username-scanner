@@ -47,7 +47,8 @@ Edit `.env` to set your `DATABASE_URL` and generate a strong `API_KEY`:
 ```bash
 openssl rand -hex 32
 ```
-Also set a strong `POSTGRES_PASSWORD` when using Docker Compose. `MAX_CONCURRENT_SCANS`
+Also set distinct strong values for the bootstrap-admin `POSTGRES_PASSWORD` and the
+least-privilege application `APP_DB_PASSWORD` when using Docker Compose. `MAX_CONCURRENT_SCANS`
 defaults to `3`, must be between `1` and `64`, and prevents unbounded background scan workers.
 Database pool settings are configurable with `DB_MAX_CONNECTIONS`, `DB_MIN_CONNECTIONS`,
 `DB_ACQUIRE_TIMEOUT_SECS`, and `DB_IDLE_TIMEOUT_SECS`; keep the defaults unless the VPS or
@@ -118,7 +119,7 @@ Local checks mirror CI:
 
 ```bash
 make check
-POSTGRES_PASSWORD=dummy docker compose config
+docker compose --env-file .env.example config
 ```
 
 `make check` creates a temporary Cargo target directory under `/tmp` and removes it when the checks finish. For one-off Rust checks, you can still choose an explicit target directory:

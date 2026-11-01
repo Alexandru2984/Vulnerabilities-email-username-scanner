@@ -6,10 +6,15 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-recon_user}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
       POSTGRES_DB: ${POSTGRES_DB:-recon_db}
+      APP_DB_USER: ${APP_DB_USER:-recon_app}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?APP_DB_PASSWORD must be set in .env}
     ports:
       - "127.0.0.1:5454:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - ./docker/postgres/init-app-role.sh:/docker-entrypoint-initdb.d/10-init-app-role.sh:ro
+    networks:
+      - backend
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 10s
@@ -20,20 +25,28 @@ services:
   app:
     build: .
     container_name: recon_app
-    env_file:
-      - ${APP_ENV_FILE:-.env}
     environment:
       HOST: 0.0.0.0
       PORT: ${PORT:-8088}
-      DATABASE_URL: postgres://${POSTGRES_USER:-recon_user}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-recon_db}
+      API_KEY: ${API_KEY:?API_KEY must be set in .env}
+      DATABASE_URL: postgres://${APP_DB_USER:-recon_app}:${APP_DB_PASSWORD}@postgres:5432/${POSTGRES_DB:-recon_db}
+      MAX_CONCURRENT_SCANS: ${MAX_CONCURRENT_SCANS:-3}
+      DB_MAX_CONNECTIONS: ${DB_MAX_CONNECTIONS:-10}
+      DB_MIN_CONNECTIONS: ${DB_MIN_CONNECTIONS:-2}
+      DB_ACQUIRE_TIMEOUT_SECS: ${DB_ACQUIRE_TIMEOUT_SECS:-5}
+      DB_IDLE_TIMEOUT_SECS: ${DB_IDLE_TIMEOUT_SECS:-300}
+      SCAN_RETENTION_DAYS: ${SCAN_RETENTION_DAYS:-90}
     ports:
       - "127.0.0.1:${APP_BIND_PORT:-8088}:${PORT:-8088}"
     depends_on:
       postgres:
         condition: service_healthy
+    networks:
+      - backend
+      - outbound
     read_only: true
     tmpfs:
-      - /tmp
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
     cap_drop:
       - ALL
     security_opt:
@@ -48,3 +61,8 @@ services:
 
 volumes:
   pgdata:
+
+networks:
+  backend:
+    internal: true
+  outbound:

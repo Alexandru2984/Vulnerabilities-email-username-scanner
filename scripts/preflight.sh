@@ -43,6 +43,20 @@ set +a
 [ "${POSTGRES_PASSWORD}" != "recon_password" ] || fail "POSTGRES_PASSWORD is still the old default."
 [ "${POSTGRES_PASSWORD}" != "change_me_generate_a_strong_database_password" ] || fail "POSTGRES_PASSWORD is still the example placeholder."
 
+[ "${APP_DB_USER:-}" != "" ] || fail "APP_DB_USER is missing."
+case "$APP_DB_USER" in
+    *[!a-zA-Z0-9_]*|'')
+        fail "APP_DB_USER may contain only letters, numbers, and underscores."
+        ;;
+esac
+[ "$APP_DB_USER" != "postgres" ] || fail "APP_DB_USER must not be the postgres superuser."
+[ "$APP_DB_USER" != "${POSTGRES_USER:-recon_user}" ] || fail "APP_DB_USER must be distinct from POSTGRES_USER."
+
+[ "${APP_DB_PASSWORD:-}" != "" ] || fail "APP_DB_PASSWORD is missing."
+[ "$APP_DB_PASSWORD" != "change_me_generate_a_distinct_app_database_password" ] || fail "APP_DB_PASSWORD is still the example placeholder."
+[ "${#APP_DB_PASSWORD}" -ge 32 ] || fail "APP_DB_PASSWORD must be at least 32 characters."
+[ "$APP_DB_PASSWORD" != "$POSTGRES_PASSWORD" ] || fail "APP_DB_PASSWORD must be distinct from POSTGRES_PASSWORD."
+
 [ "${DATABASE_URL:-}" != "" ] || fail "DATABASE_URL is missing."
 
 MAX_CONCURRENT_SCANS_VALUE="${MAX_CONCURRENT_SCANS:-3}"

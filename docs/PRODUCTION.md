@@ -7,8 +7,10 @@ This project is intended to run behind a local reverse proxy on the VPS, with Cl
 Set these in `.env` before deploying:
 
 - `API_KEY`: random value, at least 32 characters.
-- `POSTGRES_PASSWORD`: random database password.
-- `DATABASE_URL`: for Docker Compose, use host `postgres`; for local `cargo run`, `run.sh` rewrites it to `127.0.0.1:5454`.
+- `POSTGRES_PASSWORD`: random password for the PostgreSQL bootstrap/admin role.
+- `APP_DB_USER`: non-superuser application login (default `recon_app`).
+- `APP_DB_PASSWORD`: a separate random password for the application login.
+- `DATABASE_URL`: use `APP_DB_USER`/`APP_DB_PASSWORD`; for Docker Compose, use host `postgres`; for local `cargo run`, `run.sh` rewrites it to `127.0.0.1:5454`.
 - `MAX_CONCURRENT_SCANS`: optional scan worker limit, default `3`, allowed range `1`-`64`.
 - `DB_MAX_CONNECTIONS`: optional Postgres pool max, default `10`, allowed range `1`-`64`.
 - `DB_MIN_CONNECTIONS`: optional Postgres pool minimum, default `2`, allowed range `0`-`64`; must be less than or equal to `DB_MAX_CONNECTIONS`.
@@ -21,6 +23,19 @@ Generate secrets with:
 ```bash
 openssl rand -hex 32
 ```
+
+For an existing deployment, add `APP_DB_USER` and `APP_DB_PASSWORD` to `.env`,
+recreate only PostgreSQL so the new variables are present, provision the role,
+then recreate the application:
+
+```bash
+docker compose up -d --no-deps postgres
+./scripts/provision-app-db-role.sh
+docker compose up -d --build app
+```
+
+The provisioning script transfers ownership of existing objects in the `public`
+schema to the dedicated role, but does not grant cluster-level administration.
 
 ## Preflight
 
