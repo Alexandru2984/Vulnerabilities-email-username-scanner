@@ -2,6 +2,11 @@ services:
   postgres:
     image: postgres:16-alpine
     container_name: recon_db
+    mem_limit: 1g
+    mem_reservation: 256m
+    cpus: 2.0
+    pids_limit: 256
+    shm_size: 128m
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-recon_user}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
@@ -20,11 +25,17 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    stop_grace_period: 60s
     restart: unless-stopped
 
   app:
     build: .
     container_name: recon_app
+    init: true
+    mem_limit: 1g
+    mem_reservation: 256m
+    cpus: 2.0
+    pids_limit: 256
     environment:
       HOST: 0.0.0.0
       PORT: ${PORT:-8088}
@@ -57,6 +68,7 @@ services:
       timeout: 5s
       start_period: 20s
       retries: 3
+    stop_grace_period: 30s
     restart: unless-stopped
 
 volumes:
