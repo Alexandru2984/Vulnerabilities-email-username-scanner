@@ -7,6 +7,7 @@ This project is intended to run behind a local reverse proxy on the VPS, with Cl
 Set these in `.env` before deploying:
 
 - `API_KEY`: random value, at least 32 characters.
+- `API_KEY_ID`: non-secret stable label for the credential in audit events (default `primary`); it is not a human identity.
 - `POSTGRES_PASSWORD`: random password for the PostgreSQL bootstrap/admin role.
 - `APP_DB_USER`: non-superuser application login (default `recon_app`).
 - `APP_DB_PASSWORD`: a separate random password for the application login.
@@ -17,6 +18,7 @@ Set these in `.env` before deploying:
 - `DB_ACQUIRE_TIMEOUT_SECS`: optional DB acquire timeout, default `5`, allowed range `1`-`60`.
 - `DB_IDLE_TIMEOUT_SECS`: optional DB idle timeout, default `300`, allowed range `30`-`3600`.
 - `SCAN_RETENTION_DAYS`: optional retention window for scans and findings, default `90`, allowed range `0`-`3650`; `0` disables the background purge.
+- `AUDIT_RETENTION_DAYS`: separate audit-event retention, default `365`, range `1`-`3650`; cannot be disabled.
 - `SCAN_SCOPE_MODE`: keep the default `allowlist` in production. `unrestricted` is an explicit high-risk opt-out.
 - `SCAN_ALLOWED_TARGETS`: required in allowlist mode. Accepts comma-separated exact targets, `*.domain.example` subdomains, `@domain.example` email domains, `username:name`, and IPv4 CIDRs. Authorization does not bypass SSRF restrictions.
 

@@ -1,11 +1,11 @@
 mod rate_limit;
 
 use crate::core::{CancelScanError, Engine, ScanScope, StartScanError};
-use crate::models::{Finding, Scan, ScanSummary};
+use crate::models::{AuditEvent, Finding, Scan, ScanSummary};
 use crate::sqlx::PgPool;
 use axum::{
     Json, Router,
-    extract::{Path, Query, Request, State},
+    extract::{Extension, Path, Query, Request, State},
     http::{
         HeaderMap, HeaderValue, StatusCode,
         header::{
@@ -21,7 +21,10 @@ use chrono::{DateTime, Utc};
 use rate_limit::RateLimiter;
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 use std::time::{Duration, Instant};
 use tower::limit::ConcurrencyLimitLayer;
 use tower_http::{
@@ -46,6 +49,9 @@ const AUTH_FAILURE_RATE_WINDOW: Duration = Duration::from_secs(5 * 60);
 const DEFAULT_SCAN_HISTORY_LIMIT: u32 = 20;
 const MAX_SCAN_HISTORY_LIMIT: u32 = 50;
 const MAX_SCAN_CURSOR_LENGTH: usize = 128;
+const DEFAULT_AUDIT_LIMIT: u32 = 50;
+const MAX_AUDIT_LIMIT: u32 = 100;
+const REQUEST_ID_HEADER: &str = "x-request-id";
 
 struct AppState {
     engine: Arc<Engine>,
@@ -55,7 +61,36 @@ struct AppState {
     auth_failure_rate_limiter: RateLimiter,
     scope_mode: &'static str,
     scope_enforced: bool,
+    actor_id: String,
+    metrics: OperationalMetrics,
 }
+
+struct OperationalMetrics {
+    started_at: Instant,
+    auth_failures_total: AtomicU64,
+    scan_rate_limit_denials_total: AtomicU64,
+    scans_started_total: AtomicU64,
+    scan_scope_denials_total: AtomicU64,
+    scans_cancelled_total: AtomicU64,
+    audit_write_failures_total: AtomicU64,
+}
+
+impl OperationalMetrics {
+    fn new() -> Self {
+        Self {
+            started_at: Instant::now(),
+            auth_failures_total: AtomicU64::new(0),
+            scan_rate_limit_denials_total: AtomicU64::new(0),
+            scans_started_total: AtomicU64::new(0),
+            scan_scope_denials_total: AtomicU64::new(0),
+            scans_cancelled_total: AtomicU64::new(0),
+            audit_write_failures_total: AtomicU64::new(0),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct RequestId(String);
 
 #[derive(Deserialize)]
 struct ScanRequest {
@@ -85,6 +120,11 @@ struct CancelScanResponse {
     status: &'static str,
 }
 
+#[derive(Deserialize)]
+struct AuditEventsQuery {
+    limit: Option<u32>,
+}
+
 #[derive(Serialize)]
 struct HealthResponse {
     status: String,
@@ -109,16 +149,28 @@ struct CapabilitiesResponse {
 }
 
 #[derive(Serialize)]
+struct MetricsResponse {
+    uptime_seconds: u64,
+    active_scans: usize,
+    auth_failures_total: u64,
+    scan_rate_limit_denials_total: u64,
+    scans_started_total: u64,
+    scan_scope_denials_total: u64,
+    scans_cancelled_total: u64,
+    audit_write_failures_total: u64,
+}
+
+#[derive(Serialize)]
 struct ErrorResponse {
     error: String,
 }
 
-pub fn create_router(pool: PgPool, scan_scope: ScanScope) -> Router {
+pub fn create_router(pool: PgPool, scan_scope: ScanScope, actor_id: String) -> Router {
     let api_key = std::env::var("API_KEY").expect("API_KEY must be set before creating the router");
-    build_router(pool, api_key, scan_scope)
+    build_router(pool, api_key, scan_scope, actor_id)
 }
 
-fn build_router(pool: PgPool, api_key: String, scan_scope: ScanScope) -> Router {
+fn build_router(pool: PgPool, api_key: String, scan_scope: ScanScope, actor_id: String) -> Router {
     let scope_mode = scan_scope.mode_name();
     let scope_enforced = scan_scope.is_enforced();
     let engine = Arc::new(Engine::new(pool.clone(), scan_scope));
@@ -134,6 +186,8 @@ fn build_router(pool: PgPool, api_key: String, scan_scope: ScanScope) -> Router 
         ),
         scope_mode,
         scope_enforced,
+        actor_id,
+        metrics: OperationalMetrics::new(),
     });
 
     // Public routes (no auth)
@@ -155,6 +209,8 @@ fn build_router(pool: PgPool, api_key: String, scan_scope: ScanScope) -> Router 
     let protected_routes = Router::new()
         .route("/auth/check", get(auth_check))
         .route("/capabilities", get(capabilities))
+        .route("/metrics", get(metrics))
+        .route("/audit-events", get(list_audit_events))
         .merge(scan_route)
         .route("/scans", get(list_scans))
         .route("/scans/{id}", get(get_scan_status))
@@ -187,6 +243,7 @@ fn build_router(pool: PgPool, api_key: String, scan_scope: ScanScope) -> Router 
             REQUEST_TIMEOUT,
         ))
         .layer(TraceLayer::new_for_http())
+        .layer(middleware::from_fn(request_id_middleware))
 }
 
 /// API key authentication middleware.
@@ -202,6 +259,10 @@ async fn auth_middleware(
             next.run(request).await
         }
         Some(_) => {
+            state
+                .metrics
+                .auth_failures_total
+                .fetch_add(1, Ordering::Relaxed);
             let ip = client_ip(&headers);
             if !state.auth_failure_rate_limiter.check(ip, Instant::now()) {
                 warn!(client_ip = %ip, "Authentication failure rate limit exceeded");
@@ -224,6 +285,10 @@ async fn auth_middleware(
                 .into_response()
         }
         None => {
+            state
+                .metrics
+                .auth_failures_total
+                .fetch_add(1, Ordering::Relaxed);
             let ip = client_ip(&headers);
             if !state.auth_failure_rate_limiter.check(ip, Instant::now()) {
                 return (
@@ -260,6 +325,28 @@ async fn capabilities(State(state): State<Arc<AppState>>) -> Json<CapabilitiesRe
     })
 }
 
+async fn metrics(State(state): State<Arc<AppState>>) -> Json<MetricsResponse> {
+    Json(MetricsResponse {
+        uptime_seconds: state.metrics.started_at.elapsed().as_secs(),
+        active_scans: state.engine.active_scan_count().await,
+        auth_failures_total: state.metrics.auth_failures_total.load(Ordering::Relaxed),
+        scan_rate_limit_denials_total: state
+            .metrics
+            .scan_rate_limit_denials_total
+            .load(Ordering::Relaxed),
+        scans_started_total: state.metrics.scans_started_total.load(Ordering::Relaxed),
+        scan_scope_denials_total: state
+            .metrics
+            .scan_scope_denials_total
+            .load(Ordering::Relaxed),
+        scans_cancelled_total: state.metrics.scans_cancelled_total.load(Ordering::Relaxed),
+        audit_write_failures_total: state
+            .metrics
+            .audit_write_failures_total
+            .load(Ordering::Relaxed),
+    })
+}
+
 /// Per-client rate limit for scan creation. Runs after auth, so only
 /// authenticated callers are counted.
 async fn scan_rate_limit_middleware(
@@ -272,6 +359,10 @@ async fn scan_rate_limit_middleware(
     if state.scan_rate_limiter.check(ip, Instant::now()) {
         next.run(request).await
     } else {
+        state
+            .metrics
+            .scan_rate_limit_denials_total
+            .fetch_add(1, Ordering::Relaxed);
         warn!(client_ip = %ip, "Scan rate limit exceeded");
         (
             StatusCode::TOO_MANY_REQUESTS,
@@ -281,6 +372,34 @@ async fn scan_rate_limit_middleware(
         )
             .into_response()
     }
+}
+
+async fn request_id_middleware(mut request: Request, next: Next) -> Response {
+    let request_id = request
+        .headers()
+        .get(REQUEST_ID_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| valid_request_id(value))
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+
+    request
+        .extensions_mut()
+        .insert(RequestId(request_id.clone()));
+    let mut response = next.run(request).await;
+    response.headers_mut().insert(
+        HeaderName::from_static(REQUEST_ID_HEADER),
+        HeaderValue::from_str(&request_id).expect("validated request ID is a safe header value"),
+    );
+    response
+}
+
+fn valid_request_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
 }
 
 /// Best-effort client IP for rate limiting. Trusts headers set by the reverse
@@ -405,9 +524,11 @@ async fn readiness_check(
 /// Handler to start a scan — sanitizes all error messages
 async fn start_scan(
     State(state): State<Arc<AppState>>,
+    Extension(request_id): Extension<RequestId>,
     Json(payload): Json<ScanRequest>,
 ) -> Result<Json<ScanResponse>, (StatusCode, Json<ErrorResponse>)> {
     if payload.target.trim().is_empty() {
+        record_audit_event(&state, "scan.start.invalid", "denied", None, &request_id).await;
         return Err((
             StatusCode::BAD_REQUEST,
             Json(ErrorResponse {
@@ -417,11 +538,33 @@ async fn start_scan(
     }
 
     match state.engine.start_scan(payload.target.clone()).await {
-        Ok(scan_id) => Ok(Json(ScanResponse {
-            scan_id,
-            message: "Scan started successfully.".to_string(),
-        })),
-        Err(error) => Err(map_start_scan_error(error)),
+        Ok(scan_id) => {
+            state
+                .metrics
+                .scans_started_total
+                .fetch_add(1, Ordering::Relaxed);
+            record_audit_event(&state, "scan.start", "accepted", Some(scan_id), &request_id).await;
+            Ok(Json(ScanResponse {
+                scan_id,
+                message: "Scan started successfully.".to_string(),
+            }))
+        }
+        Err(error) => {
+            let (event_type, outcome) = match &error {
+                StartScanError::InvalidTarget(_) => ("scan.start.invalid", "denied"),
+                StartScanError::OutOfScope => {
+                    state
+                        .metrics
+                        .scan_scope_denials_total
+                        .fetch_add(1, Ordering::Relaxed);
+                    ("scan.start.scope_denied", "denied")
+                }
+                StartScanError::Capacity => ("scan.start.capacity", "denied"),
+                StartScanError::Internal(_) => ("scan.start", "error"),
+            };
+            record_audit_event(&state, event_type, outcome, None, &request_id).await;
+            Err(map_start_scan_error(error))
+        }
     }
 }
 
@@ -512,34 +655,111 @@ async fn list_scans(
 
 async fn cancel_scan(
     State(state): State<Arc<AppState>>,
+    Extension(request_id): Extension<RequestId>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<CancelScanResponse>, (StatusCode, Json<ErrorResponse>)> {
-    state
-        .engine
-        .cancel_scan(id)
-        .await
-        .map_err(|error| match error {
-            CancelScanError::NotFound => (
-                StatusCode::NOT_FOUND,
-                Json(ErrorResponse {
-                    error: CancelScanError::NotFound.to_string(),
-                }),
-            ),
-            CancelScanError::NotRunning => (
-                StatusCode::CONFLICT,
-                Json(ErrorResponse {
-                    error: CancelScanError::NotRunning.to_string(),
-                }),
-            ),
-            CancelScanError::Internal(source) => {
-                error!(error = ?source, scan_id = %id, "Internal error cancelling scan");
-                internal_error()
-            }
-        })?;
+    match state.engine.cancel_scan(id).await {
+        Ok(()) => {
+            state
+                .metrics
+                .scans_cancelled_total
+                .fetch_add(1, Ordering::Relaxed);
+            record_audit_event(&state, "scan.cancel", "accepted", Some(id), &request_id).await;
+        }
+        Err(error) => {
+            let outcome = if matches!(&error, CancelScanError::Internal(_)) {
+                "error"
+            } else {
+                "denied"
+            };
+            record_audit_event(&state, "scan.cancel", outcome, Some(id), &request_id).await;
+            return Err(match error {
+                CancelScanError::NotFound => (
+                    StatusCode::NOT_FOUND,
+                    Json(ErrorResponse {
+                        error: CancelScanError::NotFound.to_string(),
+                    }),
+                ),
+                CancelScanError::NotRunning => (
+                    StatusCode::CONFLICT,
+                    Json(ErrorResponse {
+                        error: CancelScanError::NotRunning.to_string(),
+                    }),
+                ),
+                CancelScanError::Internal(source) => {
+                    error!(error = ?source, scan_id = %id, "Internal error cancelling scan");
+                    internal_error()
+                }
+            });
+        }
+    }
 
     Ok(Json(CancelScanResponse {
         status: "cancelled",
     }))
+}
+
+async fn list_audit_events(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<AuditEventsQuery>,
+) -> Result<Json<Vec<AuditEvent>>, (StatusCode, Json<ErrorResponse>)> {
+    let limit = query.limit.unwrap_or(DEFAULT_AUDIT_LIMIT);
+    if !(1..=MAX_AUDIT_LIMIT).contains(&limit) {
+        return Err(bad_request(format!(
+            "Audit event limit must be between 1 and {MAX_AUDIT_LIMIT}."
+        )));
+    }
+
+    let events = crate::sqlx::query_as::<_, AuditEvent>(
+        r#"
+        SELECT id, event_type, outcome, scan_id, actor_id, request_id, occurred_at
+        FROM audit_events
+        ORDER BY occurred_at DESC, id DESC
+        LIMIT $1
+        "#,
+    )
+    .bind(i64::from(limit))
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|error| {
+        error!(error = ?error, "Database error listing audit events");
+        internal_error()
+    })?;
+
+    Ok(Json(events))
+}
+
+async fn record_audit_event(
+    state: &AppState,
+    event_type: &'static str,
+    outcome: &'static str,
+    scan_id: Option<Uuid>,
+    request_id: &RequestId,
+) {
+    let result = crate::sqlx::query(
+        r#"
+        INSERT INTO audit_events
+            (id, event_type, outcome, scan_id, actor_id, request_id, occurred_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(event_type)
+    .bind(outcome)
+    .bind(scan_id)
+    .bind(&state.actor_id)
+    .bind(&request_id.0)
+    .bind(Utc::now())
+    .execute(&state.pool)
+    .await;
+
+    if let Err(source) = result {
+        state
+            .metrics
+            .audit_write_failures_total
+            .fetch_add(1, Ordering::Relaxed);
+        error!(error = ?source, event_type, "Failed to write audit event");
+    }
 }
 
 fn parse_scan_cursor(cursor: &str) -> Result<(DateTime<Utc>, Uuid), String> {
@@ -721,7 +941,12 @@ mod tests {
         let pool = PgPoolOptions::new()
             .connect_lazy("postgres://user:pass@localhost/db")
             .expect("lazy pool construction should not connect");
-        build_router(pool, TEST_API_KEY.to_string(), ScanScope::unrestricted())
+        build_router(
+            pool,
+            TEST_API_KEY.to_string(),
+            ScanScope::unrestricted(),
+            "test-key".to_string(),
+        )
     }
 
     async fn request_status(req: Request) -> Response {
@@ -749,6 +974,36 @@ mod tests {
         assert_eq!(
             res.headers().get("x-robots-tag").unwrap(),
             "noindex, nofollow, noarchive, nosnippet"
+        );
+        assert!(res.headers().contains_key(REQUEST_ID_HEADER));
+    }
+
+    #[tokio::test]
+    async fn request_id_is_propagated_only_when_syntactically_safe() {
+        let propagated = request_status(
+            Request::builder()
+                .uri("/api/health")
+                .header(REQUEST_ID_HEADER, "edge_0123-safe")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(
+            propagated.headers().get(REQUEST_ID_HEADER).unwrap(),
+            "edge_0123-safe"
+        );
+
+        let replaced = request_status(
+            Request::builder()
+                .uri("/api/health")
+                .header(REQUEST_ID_HEADER, "contains spaces")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_ne!(
+            replaced.headers().get(REQUEST_ID_HEADER).unwrap(),
+            "contains spaces"
         );
     }
 
@@ -784,6 +1039,20 @@ mod tests {
         let res = request_status(
             Request::builder()
                 .uri("/api/auth/check")
+                .header("x-api-key", TEST_API_KEY)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn metrics_are_protected_and_available_without_database_access() {
+        let res = request_status(
+            Request::builder()
+                .uri("/api/metrics")
                 .header("x-api-key", TEST_API_KEY)
                 .body(Body::empty())
                 .unwrap(),

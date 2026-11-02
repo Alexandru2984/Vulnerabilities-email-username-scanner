@@ -12,6 +12,7 @@ use tracing_subscriber::EnvFilter;
 
 const DEFAULT_API_KEY: &str = "changeme_generate_a_secure_key";
 const MIN_API_KEY_LEN: usize = 32;
+const MAX_API_KEY_ID_LEN: usize = 64;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -29,7 +30,7 @@ async fn main() -> anyhow::Result<()> {
         env!("CARGO_PKG_VERSION")
     );
 
-    let scan_scope = validate_runtime_config()?;
+    let (scan_scope, api_key_id) = validate_runtime_config()?;
     info!(scope_mode = scan_scope.mode_name(), "Scan scope configured");
 
     // Initialize Database
@@ -49,7 +50,7 @@ async fn main() -> anyhow::Result<()> {
     core::spawn_retention_task(pool.clone())?;
 
     // Setup Router
-    let app = api::create_router(pool, scan_scope);
+    let app = api::create_router(pool, scan_scope, api_key_id);
 
     // Start Server
     let host = std::env::var("HOST").unwrap_or_else(|_| "0.0.0.0".to_string());
@@ -76,11 +77,15 @@ fn validate_api_key_config() -> anyhow::Result<()> {
     validate_api_key_value(api_key.trim())
 }
 
-fn validate_runtime_config() -> anyhow::Result<core::ScanScope> {
+fn validate_runtime_config() -> anyhow::Result<(core::ScanScope, String)> {
     validate_api_key_config()?;
     core::configured_max_concurrent_scans()?;
     core::configured_retention_days()?;
-    core::configured_scan_scope()
+    core::configured_audit_retention_days()?;
+    let scan_scope = core::configured_scan_scope()?;
+    let api_key_id = std::env::var("API_KEY_ID").unwrap_or_else(|_| "primary".to_string());
+    validate_api_key_id_value(&api_key_id)?;
+    Ok((scan_scope, api_key_id))
 }
 
 fn validate_api_key_value(api_key: &str) -> anyhow::Result<()> {
@@ -96,6 +101,19 @@ fn validate_api_key_value(api_key: &str) -> anyhow::Result<()> {
         anyhow::bail!("API_KEY must be at least {MIN_API_KEY_LEN} characters.");
     }
 
+    Ok(())
+}
+
+fn validate_api_key_id_value(api_key_id: &str) -> anyhow::Result<()> {
+    if api_key_id.is_empty() || api_key_id.len() > MAX_API_KEY_ID_LEN {
+        anyhow::bail!("API_KEY_ID must contain between 1 and {MAX_API_KEY_ID_LEN} characters.");
+    }
+    if !api_key_id
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+    {
+        anyhow::bail!("API_KEY_ID may contain only letters, numbers, dot, underscore, and hyphen.");
+    }
     Ok(())
 }
 
@@ -139,6 +157,15 @@ mod tests {
         assert!(validate_api_key_value(DEFAULT_API_KEY).is_err());
         assert!(validate_api_key_value("short").is_err());
         assert!(validate_api_key_value("0123456789abcdef0123456789abcdef").is_ok());
+    }
+
+    #[test]
+    fn api_key_id_validation_accepts_only_safe_log_labels() {
+        assert!(validate_api_key_id_value("primary-2026.11").is_ok());
+        assert!(validate_api_key_id_value("").is_err());
+        assert!(validate_api_key_id_value("contains space").is_err());
+        assert!(validate_api_key_id_value("../escape").is_err());
+        assert!(validate_api_key_id_value(&"a".repeat(65)).is_err());
     }
 
     #[test]

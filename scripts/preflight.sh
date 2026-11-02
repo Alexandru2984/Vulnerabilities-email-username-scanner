@@ -39,6 +39,14 @@ set +a
 [ "${API_KEY}" != "changeme_generate_a_secure_key" ] || fail "API_KEY is still the default placeholder."
 [ "${#API_KEY}" -ge 32 ] || fail "API_KEY must be at least 32 characters."
 
+API_KEY_ID_VALUE="${API_KEY_ID:-primary}"
+case "$API_KEY_ID_VALUE" in
+    *[!a-zA-Z0-9_.-]*|'')
+        fail "API_KEY_ID may contain only letters, numbers, dot, underscore, and hyphen."
+        ;;
+esac
+[ "${#API_KEY_ID_VALUE}" -le 64 ] || fail "API_KEY_ID must be at most 64 characters."
+
 [ "${POSTGRES_PASSWORD:-}" != "" ] || fail "POSTGRES_PASSWORD is missing."
 [ "${POSTGRES_PASSWORD}" != "recon_password" ] || fail "POSTGRES_PASSWORD is still the old default."
 [ "${POSTGRES_PASSWORD}" != "change_me_generate_a_strong_database_password" ] || fail "POSTGRES_PASSWORD is still the example placeholder."
@@ -61,6 +69,9 @@ esac
 
 MAX_CONCURRENT_SCANS_VALUE="${MAX_CONCURRENT_SCANS:-3}"
 require_int_range "MAX_CONCURRENT_SCANS" "$MAX_CONCURRENT_SCANS_VALUE" 1 64
+
+AUDIT_RETENTION_DAYS_VALUE="${AUDIT_RETENTION_DAYS:-365}"
+require_int_range "AUDIT_RETENTION_DAYS" "$AUDIT_RETENTION_DAYS_VALUE" 1 3650
 
 SCAN_SCOPE_MODE_VALUE="${SCAN_SCOPE_MODE:-allowlist}"
 case "$SCAN_SCOPE_MODE_VALUE" in

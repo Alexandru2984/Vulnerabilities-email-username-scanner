@@ -104,6 +104,7 @@ Enter your API key, then input a target (e.g., `example.com`) and start scanning
 - **Authentication:** API key via `X-API-Key` header on all protected endpoints.
 - **Input Validation:** Regex allowlists per target type, schema/path traversal blocking.
 - **Target Authorization:** Fail-closed scan scope allowlist, evaluated before DNS, database, or worker activity.
+- **Auditability:** Correlated request IDs, credential-labelled audit events without targets/IPs, bounded audit retention, and protected runtime counters.
 - **DoS Prevention:** Concurrency limits, per-client rate limiting on scan creation, body size limits, bounded DNS resolution, request timeouts (30s), and scan timeouts (5 min).
 - **Production Guardrails:** Bounded background scan workers, readiness checks, DB constraints, and security headers.
 - **Error Sanitization:** Generic messages to clients, detailed errors only in server logs.
@@ -143,6 +144,8 @@ CARGO_TARGET_DIR=/tmp/recon-cargo-target cargo test --locked
 | `GET` | `/api/ready` | No | Readiness check, including database |
 | `GET` | `/api/auth/check` | Yes | Validate API key |
 | `GET` | `/api/capabilities` | Yes | Get non-sensitive scope and target-type capabilities |
+| `GET` | `/api/metrics` | Yes | Get non-sensitive in-process security/scan counters |
+| `GET` | `/api/audit-events` | Yes | Get the latest credential-level audit events (maximum 100) |
 | `POST` | `/api/scan` | Yes | Start a new scan |
 | `GET` | `/api/scans` | Yes | List scan history with cursor pagination (maximum 50 rows) |
 | `GET` | `/api/scans/{id}` | Yes | Get scan status |

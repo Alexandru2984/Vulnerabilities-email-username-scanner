@@ -89,6 +89,8 @@ const MAX_CONCURRENT_SCANS_ENV: &str = "MAX_CONCURRENT_SCANS";
 const DEFAULT_SCAN_RETENTION_DAYS: u64 = 90;
 const MAX_SCAN_RETENTION_DAYS: u64 = 3650;
 const SCAN_RETENTION_DAYS_ENV: &str = "SCAN_RETENTION_DAYS";
+const AUDIT_RETENTION_DAYS_ENV: &str = "AUDIT_RETENTION_DAYS";
+const DEFAULT_AUDIT_RETENTION_DAYS: u64 = 365;
 const SCAN_SCOPE_MODE_ENV: &str = "SCAN_SCOPE_MODE";
 const SCAN_ALLOWED_TARGETS_ENV: &str = "SCAN_ALLOWED_TARGETS";
 const MAX_SCOPE_RULES: usize = 256;
@@ -271,6 +273,10 @@ impl Engine {
 
         info!(scan_id = %scan_id, "Scan cancellation accepted");
         Ok(())
+    }
+
+    pub async fn active_scan_count(&self) -> usize {
+        self.active_scans.lock().await.len()
     }
 
     async fn run_plugins(scan_id: Uuid, target: String, resolved_ip: Option<IpAddr>, pool: PgPool) {
@@ -557,35 +563,81 @@ pub async fn purge_expired_scans(pool: &PgPool, retention_days: u64) -> anyhow::
     Ok(result.rows_affected())
 }
 
+pub async fn purge_expired_audit_events(pool: &PgPool, retention_days: u64) -> anyhow::Result<u64> {
+    let cutoff = Utc::now() - chrono::Duration::days(retention_days as i64);
+    let result = crate::sqlx::query("DELETE FROM audit_events WHERE occurred_at < $1")
+        .bind(cutoff)
+        .execute(pool)
+        .await?;
+
+    Ok(result.rows_affected())
+}
+
 /// Spawn a background task that periodically purges scans older than
 /// `SCAN_RETENTION_DAYS`. Sweeps immediately at startup and then on a fixed
 /// interval. A value of `0` disables retention entirely.
 pub fn spawn_retention_task(pool: PgPool) -> anyhow::Result<()> {
     let retention_days = configured_retention_days()?;
+    let audit_retention_days = configured_audit_retention_days()?;
 
     if retention_days == 0 {
         info!("Scan retention disabled (SCAN_RETENTION_DAYS=0)");
-        return Ok(());
+    } else {
+        info!(retention_days, "Scan retention enabled");
     }
-
-    info!(retention_days, "Scan retention enabled");
+    info!(audit_retention_days, "Audit-event retention enabled");
 
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(RETENTION_SWEEP_INTERVAL);
         loop {
             // The first tick fires immediately, so the startup sweep runs here.
             ticker.tick().await;
-            match purge_expired_scans(&pool, retention_days).await {
+            if retention_days > 0 {
+                match purge_expired_scans(&pool, retention_days).await {
+                    Ok(deleted) if deleted > 0 => {
+                        info!(deleted, retention_days, "Purged expired scans");
+                    }
+                    Ok(_) => {}
+                    Err(e) => error!("Retention purge failed: {}", e),
+                }
+            }
+            match purge_expired_audit_events(&pool, audit_retention_days).await {
                 Ok(deleted) if deleted > 0 => {
-                    info!(deleted, retention_days, "Purged expired scans");
+                    info!(deleted, audit_retention_days, "Purged expired audit events");
                 }
                 Ok(_) => {}
-                Err(e) => error!("Retention purge failed: {}", e),
+                Err(e) => error!("Audit retention purge failed: {}", e),
             }
         }
     });
 
     Ok(())
+}
+
+pub fn configured_audit_retention_days() -> anyhow::Result<u64> {
+    match std::env::var(AUDIT_RETENTION_DAYS_ENV) {
+        Ok(value) => parse_audit_retention_days(&value),
+        Err(std::env::VarError::NotPresent) => Ok(DEFAULT_AUDIT_RETENTION_DAYS),
+        Err(std::env::VarError::NotUnicode(_)) => Err(anyhow::anyhow!(
+            "{AUDIT_RETENTION_DAYS_ENV} must be valid UTF-8."
+        )),
+    }
+}
+
+fn parse_audit_retention_days(value: &str) -> anyhow::Result<u64> {
+    let parsed = value.trim().parse::<u64>().map_err(|_| {
+        anyhow::anyhow!(
+            "{AUDIT_RETENTION_DAYS_ENV} must be an integer between 1 and {MAX_SCAN_RETENTION_DAYS}."
+        )
+    })?;
+
+    if !(1..=MAX_SCAN_RETENTION_DAYS).contains(&parsed) {
+        anyhow::bail!(
+            "{AUDIT_RETENTION_DAYS_ENV} must be between 1 and {MAX_SCAN_RETENTION_DAYS}."
+        );
+    }
+
+    Ok(parsed)
 }
 
 pub fn configured_retention_days() -> anyhow::Result<u64> {
@@ -1077,6 +1129,15 @@ mod tests {
         assert!(parse_retention_days("3651").is_err());
         assert!(parse_retention_days("-1").is_err());
         assert!(parse_retention_days("abc").is_err());
+    }
+
+    #[test]
+    fn test_parse_audit_retention_days() {
+        assert_eq!(parse_audit_retention_days("1").unwrap(), 1);
+        assert_eq!(parse_audit_retention_days(" 365 ").unwrap(), 365);
+        assert!(parse_audit_retention_days("0").is_err());
+        assert!(parse_audit_retention_days("3651").is_err());
+        assert!(parse_audit_retention_days("disabled").is_err());
     }
 
     #[test]
