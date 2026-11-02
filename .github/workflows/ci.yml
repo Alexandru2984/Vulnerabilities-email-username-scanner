@@ -58,9 +58,7 @@ jobs:
           fi
 
       - name: Audit dependencies
-        # RUSTSEC-2023-0071 is reported through SQLx metadata for MySQL support.
-        # This service builds SQLx with default features disabled and PostgreSQL only.
-        run: cargo audit --ignore RUSTSEC-2023-0071
+        run: cargo audit
 
   docker:
     name: Docker checks
