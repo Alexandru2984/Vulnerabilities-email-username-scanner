@@ -66,3 +66,63 @@ mv "$archive.sha256" "$BACKUP_DIR/$old_name.sha256"
 expect_failure bash "$uploader"
 [[ "$(sha256sum "$BACKUP_DIR/offsite-status.json")" = "$status_digest" ]]
 printf '[OK] Stale archives cannot masquerade as a fresh backup.\n'
+
+# Restore the fixtures for retry tests. Inject failures before calling the real
+# local backend; production retry delays are recorded instead of slept here.
+mv "$BACKUP_DIR/$old_name" "$archive"
+mv "$BACKUP_DIR/$old_name.sha256" "$archive.sha256"
+cp "$archive" "$remote_dir/$archive_name"
+mkdir "$test_dir/counters"
+export RCLONE_TEST_COUNTER_DIR="$test_dir/counters"
+export RCLONE_TEST_FAILURE_MODE=once
+
+rclone() {
+    local operation='' argument count_file count=0
+    for argument in "$@"; do
+        case "$argument" in copy|check) operation="$argument" ;; esac
+    done
+    [[ -n "$operation" ]] || return 99
+    count_file="$RCLONE_TEST_COUNTER_DIR/$operation"
+    if [[ -f "$count_file" ]]; then
+        read -r count <"$count_file"
+    fi
+    count=$((count + 1))
+    printf '%s\n' "$count" >"$count_file"
+    if [[ "$RCLONE_TEST_FAILURE_MODE" = permanent ]]; then
+        printf 'CRITICAL: AccessDenied: permission denied\n' >&2
+        return 3
+    fi
+    if [[ "$RCLONE_TEST_FAILURE_MODE" = always ]] || (( count == 1 )); then
+        printf 'CRITICAL: Failed to create file system: RATE_LIMIT_EXCEEDED\n' >&2
+        return 1
+    fi
+    command rclone "$@"
+}
+
+sleep() {
+    printf '%s\n' "$1" >>"$RCLONE_TEST_COUNTER_DIR/delays"
+}
+export -f rclone sleep
+
+bash "$uploader"
+[[ "$(<"$RCLONE_TEST_COUNTER_DIR/copy")" = 2 ]]
+[[ "$(<"$RCLONE_TEST_COUNTER_DIR/check")" = 2 ]]
+[[ "$(wc -l <"$RCLONE_TEST_COUNTER_DIR/delays")" = 2 ]]
+printf '[OK] Transient initialization failures are retried for both copy and check.\n'
+status_digest="$(sha256sum "$BACKUP_DIR/offsite-status.json")"
+
+find "$RCLONE_TEST_COUNTER_DIR" -type f -delete
+export RCLONE_TEST_FAILURE_MODE=always
+expect_failure bash "$uploader"
+[[ "$(<"$RCLONE_TEST_COUNTER_DIR/copy")" = 3 ]]
+[[ ! -e "$RCLONE_TEST_COUNTER_DIR/check" ]]
+[[ "$(<"$RCLONE_TEST_COUNTER_DIR/delays")" = $'15\n30' ]]
+[[ "$(sha256sum "$BACKUP_DIR/offsite-status.json")" = "$status_digest" ]]
+printf '[OK] Throttling retries are bounded and never publish false success.\n'
+
+find "$RCLONE_TEST_COUNTER_DIR" -type f -delete
+export RCLONE_TEST_FAILURE_MODE=permanent
+expect_failure bash "$uploader"
+[[ "$(<"$RCLONE_TEST_COUNTER_DIR/copy")" = 1 ]]
+[[ ! -e "$RCLONE_TEST_COUNTER_DIR/delays" ]]
+printf '[OK] Permission failures are not retried.\n'

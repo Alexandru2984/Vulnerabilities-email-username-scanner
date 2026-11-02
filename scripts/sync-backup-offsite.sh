@@ -11,7 +11,7 @@ fail() {
     exit 1
 }
 
-for command_name in rclone flock sha256sum find mktemp date; do
+for command_name in rclone flock sha256sum find mktemp date grep; do
     command -v "$command_name" >/dev/null 2>&1 || fail "Required command is missing: $command_name"
 done
 
@@ -74,11 +74,38 @@ rclone_options=(
     --bwlimit 8M
 )
 
+run_rclone() {
+    local attempt exit_status delay
+    local error_file="$work_dir/rclone-error.log"
+    for attempt in 1 2 3; do
+        if rclone "${rclone_options[@]}" "$@" 2>"$error_file"; then
+            cat "$error_file" >&2
+            return 0
+        else
+            exit_status=$?
+        fi
+        cat "$error_file" >&2
+
+        # Backend construction can fail before rclone's transfer retries start.
+        # Retry only recognized throttling errors; integrity/auth failures are
+        # terminal and must never turn into a false success marker.
+        if (( attempt == 3 )) || ! grep -Eq \
+            'rateLimitExceeded|userRateLimitExceeded|RATE_LIMIT_EXCEEDED|Too Many Requests' \
+            "$error_file"; then
+            return "$exit_status"
+        fi
+        delay=$((15 * attempt))
+        printf '[WARN] Remote API throttled; retrying in %ss (attempt %s/3).\n' \
+            "$delay" "$((attempt + 1))" >&2
+        sleep "$delay"
+    done
+}
+
 # copy (never sync/move/delete) plus --immutable preserves remote history.
 # The explicit manifest excludes private keys, .env, tokens, and partial dumps.
-rclone "${rclone_options[@]}" copy "$BACKUP_DIR" "$RECON_BACKUP_REMOTE" \
+run_rclone copy "$BACKUP_DIR" "$RECON_BACKUP_REMOTE" \
     --files-from "$manifest" --immutable --checksum
-rclone "${rclone_options[@]}" check "$BACKUP_DIR" "$RECON_BACKUP_REMOTE" \
+run_rclone check "$BACKUP_DIR" "$RECON_BACKUP_REMOTE" \
     --files-from "$manifest" --one-way --download
 
 # Publish success only after downloading and comparing all selected ciphertext.

@@ -19,6 +19,10 @@ credentials, application `.env`, partial dumps, and status files are excluded.
 - Transfers are limited to two workers and 8 MiB/s, with bounded retries and
   timeouts. Each run rechecks the locally retained archives; budget for that
   read traffic as the database grows.
+- Initialization throttling is retried up to three times per command, with
+  15-second and 30-second backoff. Only recognized rate-limit errors trigger
+  these retries; permission and integrity errors fail immediately. No success
+  marker is refreshed when retries run out.
 - Remote retention is deliberately not pruned by the VPS. Set any retention or
   write-once policy through a separately administered storage policy.
 - Keep the age identity and storage recovery credentials in an independent
@@ -85,7 +89,9 @@ decision and the original role/secret configuration.
 
 The existing remotes are `gdrive`, `gdrive-vps-crypt`, and `r2`.
 
-- Google Drive returned `403 quota exceeded` on repeated read-only probes. Its
+- Google Drive intermittently allowed listings but returned `403` with
+  `RATE_LIMIT_EXCEEDED` and `defaultPerMinutePerProject` on other requests.
+  These errors concern API query quotas, not occupied storage. Its
   shared OAuth client is also being retired; rclone now requires an
   [owner-managed client ID](https://rclone.org/drive/#making-your-own-client-id).
 - R2 rejected account-level `ListBuckets`. This can be consistent with a
@@ -96,3 +102,39 @@ The existing remotes are `gdrive`, `gdrive-vps-crypt`, and `r2`.
 
 Local regression coverage is available with `make test-backup`; it uses real
 rclone with an isolated local alias and makes no cloud requests.
+
+## Migrate the scanner to an owner-managed Drive client
+
+1. In the owner's Google Cloud account, select or create the intended project
+   and enable Google Drive API. Configure the OAuth consent screen and create
+   an OAuth client of the Desktop application type using
+   [rclone's current instructions](https://rclone.org/drive/#making-your-own-client-id).
+2. Download the client JSON into a private mode-`0600` file on the VPS, for
+   example `/home/micu/.config/recon-scanner/drive-oauth-client.json`. Do not send
+   the JSON, client secret, or tokens through chat or commit them to Git.
+3. Configure a scanner-only rclone profile at
+   `/home/micu/.config/rclone/recon-scanner.conf`, mode `0600`. Authorize a new
+   Drive remote with that client and the owner's actual Google account. Use
+   rclone's interactive configuration so credentials do not enter shell history
+   or command-line arguments. Keep the existing shared profile untouched for
+   the other hosted applications.
+4. Preserve the existing crypt settings/passwords and point the scanner's crypt
+   remote at the new Drive remote and existing encrypted backup directory.
+   Changing the OAuth client needs fresh authorization, not a copied old token.
+   Do not regenerate the crypt passwords or age recovery identity.
+5. For this headless VPS, complete Google's consent using
+   [rclone's remote authorization flow](https://rclone.org/remote_setup/) from a
+   device with a browser. Any callback SSH forwarding must stay on loopback;
+   do not expose a public authentication listener.
+6. Set `RCLONE_CONFIG_FILE` in the private offsite environment file to the new
+   profile. Run upload, download verification, and an off-host restore drill
+   before enabling the timer. Check again after access-token refresh so that
+   unattended authentication is demonstrated.
+
+Do not depend on a seven-day test token for unattended backups. Google documents
+that external applications in Testing normally issue refresh tokens that expire
+after seven days when requesting Drive scopes. Complete the applicable
+[OAuth publishing requirements](https://developers.google.com/identity/protocols/oauth2)
+for this account/application before treating the profile as a durable backup
+credential. Account consent and the Google Cloud project choice require the
+owner; the VPS tunnel credential does not provide those capabilities.
