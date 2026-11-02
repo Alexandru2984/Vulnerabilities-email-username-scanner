@@ -1,5 +1,6 @@
 .git
 .gitignore
+.cache
 rust-toolchain.toml
 .env
 .env.*

@@ -129,6 +129,15 @@ make check
 docker compose --env-file .env.example config
 ```
 
+CI additionally pins every third-party action to a commit SHA, scans repository
+secrets/misconfiguration and HIGH/CRITICAL runtime-image vulnerabilities with
+Trivy, and publishes a CycloneDX SBOM artifact. A weekly scheduled run catches
+advisories that appear without a source change.
+
+The production stage uses a pinned distroless non-root image. Its healthcheck is
+implemented by the application binary, so the runtime contains no shell, package
+manager, `curl`, login tools, or other general-purpose administration utilities.
+
 `make check` creates a temporary Cargo target directory under `/tmp` and removes it when the checks finish. For one-off Rust checks, you can still choose an explicit target directory:
 
 ```bash

@@ -7,6 +7,7 @@ mod reports;
 mod sqlx;
 
 use anyhow::Context;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 
@@ -16,6 +17,10 @@ const MAX_API_KEY_ID_LEN: usize = 64;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("--healthcheck") {
+        return run_local_healthcheck().await;
+    }
+
     // Load environment variables
     dotenvy::dotenv().ok();
 
@@ -69,6 +74,38 @@ async fn main() -> anyhow::Result<()> {
     info!("Server shut down gracefully.");
 
     Ok(())
+}
+
+async fn run_local_healthcheck() -> anyhow::Result<()> {
+    let port = std::env::var("PORT").unwrap_or_else(|_| "8088".to_string());
+    let port = parse_port(&port)?;
+    let mut stream = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)),
+    )
+    .await
+    .context("Healthcheck connection timed out")??;
+
+    stream
+        .write_all(b"GET /api/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await?;
+
+    let mut response = [0_u8; 128];
+    let bytes_read = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        stream.read(&mut response),
+    )
+    .await
+    .context("Healthcheck response timed out")??;
+
+    if !health_response_is_ready(&response[..bytes_read]) {
+        anyhow::bail!("Local readiness endpoint did not return HTTP 200.");
+    }
+    Ok(())
+}
+
+fn health_response_is_ready(response: &[u8]) -> bool {
+    response.starts_with(b"HTTP/1.1 200 ") || response.starts_with(b"HTTP/1.0 200 ")
 }
 
 fn validate_api_key_config() -> anyhow::Result<()> {
@@ -174,5 +211,13 @@ mod tests {
         assert_eq!(parse_port("65535").unwrap(), 65535);
         assert!(parse_port("0x1f90").is_err());
         assert!(parse_port("70000").is_err());
+    }
+
+    #[test]
+    fn healthcheck_accepts_only_http_200_status_lines() {
+        assert!(health_response_is_ready(b"HTTP/1.1 200 OK\r\n"));
+        assert!(health_response_is_ready(b"HTTP/1.0 200 Ready\r\n"));
+        assert!(!health_response_is_ready(b"HTTP/1.1 503 Unavailable\r\n"));
+        assert!(!health_response_is_ready(b"garbage HTTP/1.1 200 OK"));
     }
 }

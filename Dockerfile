@@ -21,20 +21,16 @@ RUN --mount=type=cache,id=recon-cargo-registry,target=/usr/local/cargo/registry,
     cargo build --locked --release && \
     install -m 0755 target/release/antigravity_loose /tmp/recon-agent
 
-# Runtime Stage
-FROM debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4
+# Runtime stage: distroless removes the shell, package manager, curl, login,
+# mount, Perl, and other utilities that are unnecessary attack surface.
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:08476c244888bfb425bae1ae4dd7c17f093e972aab8426883d97f3c6f280f7c1
 
 WORKDIR /app
 
-RUN DEBIAN_FRONTEND=noninteractive apt-get update && \
-    apt-get install -y --no-install-recommends ca-certificates curl && \
-    rm -rf /var/lib/apt/lists/* && \
-    useradd --uid 10001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin appuser
-
-COPY --from=builder --chown=10001:10001 /tmp/recon-agent /app/recon-agent
-COPY --chown=10001:10001 frontend /app/frontend
-COPY --from=builder --chown=10001:10001 /usr/src/recon-agent/migrations /app/migrations
-USER appuser
+COPY --from=builder --chown=65532:65532 /tmp/recon-agent /app/recon-agent
+COPY --chown=65532:65532 frontend /app/frontend
+COPY --from=builder --chown=65532:65532 /usr/src/recon-agent/migrations /app/migrations
+USER 65532:65532
 
 # Environment variables should be injected at runtime via docker-compose or orchestrator.
 # DO NOT bake credentials into the image.
@@ -44,6 +40,6 @@ ENV HOST=0.0.0.0
 EXPOSE 8088
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-    CMD curl --fail --silent --show-error --max-time 3 "http://127.0.0.1:${PORT}/api/ready" || exit 1
+    CMD ["/app/recon-agent", "--healthcheck"]
 
-CMD ["./recon-agent"]
+CMD ["/app/recon-agent"]
