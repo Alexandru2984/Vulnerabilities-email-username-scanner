@@ -11,6 +11,7 @@ chrono = { version = "0.4.45", features = ["serde"] }
 dotenvy = "0.15.7"
 futures = "0.3.34"
 hickory-resolver = { version = "0.26.3", features = ["tokio"] }
+ipnet = "2.12.2"
 regex = "1"
 reqwest = { version = "0.13.5", features = ["json", "stream"] }
 serde = { version = "1.0.229", features = ["derive"] }

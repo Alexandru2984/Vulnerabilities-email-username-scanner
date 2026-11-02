@@ -55,6 +55,10 @@ Database pool settings are configurable with `DB_MAX_CONNECTIONS`, `DB_MIN_CONNE
 PostgreSQL capacity changes. `SCAN_RETENTION_DAYS` (default `90`, range `0`-`3650`, `0`
 disables) controls how long scans and their findings are kept before a background sweeper
 purges them.
+`SCAN_SCOPE_MODE` defaults to fail-closed `allowlist`; set `SCAN_ALLOWED_TARGETS`
+to a comma-separated set of authorized exact targets, `*.domain.example`,
+`@domain.example`, `username:name`, or IPv4 CIDRs. `unrestricted` requires an
+explicit mode change and should not be used on an Internet-reachable deployment.
 
 #### 3. Run the Agent
 ```bash
@@ -98,6 +102,7 @@ Enter your API key, then input a target (e.g., `example.com`) and start scanning
 - **SSRF Protection:** Post-DNS-resolution IP validation, cloud metadata blocking, DNS rebinding prevention.
 - **Authentication:** API key via `X-API-Key` header on all protected endpoints.
 - **Input Validation:** Regex allowlists per target type, schema/path traversal blocking.
+- **Target Authorization:** Fail-closed scan scope allowlist, evaluated before DNS, database, or worker activity.
 - **DoS Prevention:** Concurrency limits, per-client rate limiting on scan creation, body size limits, bounded DNS resolution, request timeouts (30s), and scan timeouts (5 min).
 - **Production Guardrails:** Bounded background scan workers, readiness checks, DB constraints, and security headers.
 - **Error Sanitization:** Generic messages to clients, detailed errors only in server logs.
@@ -136,6 +141,7 @@ CARGO_TARGET_DIR=/tmp/recon-cargo-target cargo test --locked
 | `GET` | `/api/health` | No | Health check |
 | `GET` | `/api/ready` | No | Readiness check, including database |
 | `GET` | `/api/auth/check` | Yes | Validate API key |
+| `GET` | `/api/capabilities` | Yes | Get non-sensitive scope and target-type capabilities |
 | `POST` | `/api/scan` | Yes | Start a new scan |
 | `GET` | `/api/scans/{id}` | Yes | Get scan status |
 | `GET` | `/api/scans/{id}/results` | Yes | Get latest scan findings, capped at 1000 rows |

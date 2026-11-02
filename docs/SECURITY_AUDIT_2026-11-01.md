@@ -51,7 +51,7 @@ are not closed until the new image and database role are deployed and verified.
 | SEC-003 | High | Global timeout dropped plain `JoinHandle`s, detaching plugins. Work continued after the scan slot was released, defeating concurrency and timeout controls. | Fixed in `d34eac4`; deploy pending |
 | SEC-004 | High | Username probes and third-party JSON parsing buffered entire responses before checking size; up to 50 username requests ran concurrently. | Fixed in `d34eac4`; deploy pending |
 | SEC-005 | High | One static bearer key protects all users and all scans; no identity, MFA, role, revocation scope, session expiry, or per-user ownership exists. | Open; Cloudflare Access is the immediate compensating control |
-| SEC-006 | High | A valid key can actively scan arbitrary public targets (ports and sensitive paths). There is no ownership proof, allowlist, authorization record, or passive-only default. | Open |
+| SEC-006 | High | A valid key could actively scan arbitrary public targets (ports and sensitive paths). | Fixed and deployed 2026-11-02: startup is fail-closed, a typed allowlist is enforced before DNS/DB/workers, and wildcard-all requires an explicit unrestricted mode |
 | SEC-007 | High | Emails/usernames/targets were logged in clear and sent to multiple external providers/sites. Disclosure, lawful basis, vendor review, and data-subject workflow are absent. | Cleartext target logging fixed in `66995b7`; governance remains open |
 | SEC-008 | High | No scanner-specific scheduled backup, off-host copy, encryption policy, restore test, or RPO/RTO evidence was found. | Open |
 | SEC-009 | High | Application egress is unrestricted. App-level SSRF checks are strong, but plugin/supply-chain compromise can still reach networks available to the container. | DB network isolation prepared; controlled egress proxy/firewall remains open |
@@ -151,4 +151,3 @@ Do not call the system hardened until all P0 gates pass:
   <https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/origin-parameters/>
 - GDPR Article 33:
   <https://eur-lex.europa.eu/eli/reg/2016/679/oj>
-

@@ -3,6 +3,7 @@ use crate::plugins::{TargetType, get_all_plugins};
 use crate::sqlx::PgPool;
 use chrono::Utc;
 use futures::StreamExt;
+use ipnet::IpNet;
 use regex::Regex;
 use reqwest::{Client, redirect::Policy};
 use serde::de::DeserializeOwned;
@@ -17,6 +18,7 @@ use uuid::Uuid;
 #[derive(Debug)]
 pub enum StartScanError {
     InvalidTarget(String),
+    OutOfScope,
     Capacity,
     Internal(anyhow::Error),
 }
@@ -25,6 +27,9 @@ impl std::fmt::Display for StartScanError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::InvalidTarget(message) => formatter.write_str(message),
+            Self::OutOfScope => {
+                formatter.write_str("Target is outside the configured authorized scope.")
+            }
             Self::Capacity => {
                 formatter.write_str("Too many scans are already running. Try again later.")
             }
@@ -56,22 +61,28 @@ const MAX_CONCURRENT_SCANS_ENV: &str = "MAX_CONCURRENT_SCANS";
 const DEFAULT_SCAN_RETENTION_DAYS: u64 = 90;
 const MAX_SCAN_RETENTION_DAYS: u64 = 3650;
 const SCAN_RETENTION_DAYS_ENV: &str = "SCAN_RETENTION_DAYS";
+const SCAN_SCOPE_MODE_ENV: &str = "SCAN_SCOPE_MODE";
+const SCAN_ALLOWED_TARGETS_ENV: &str = "SCAN_ALLOWED_TARGETS";
+const MAX_SCOPE_RULES: usize = 256;
+const MAX_SCOPE_CONFIG_LENGTH: usize = 16 * 1024;
 /// How often the background retention task sweeps for expired scans.
 const RETENTION_SWEEP_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
 pub struct Engine {
     pool: PgPool,
     scan_slots: Arc<Semaphore>,
+    scan_scope: ScanScope,
 }
 
 impl Engine {
-    pub fn new(pool: PgPool) -> Self {
+    pub fn new(pool: PgPool, scan_scope: ScanScope) -> Self {
         let max_concurrent_scans = configured_max_concurrent_scans()
             .expect("MAX_CONCURRENT_SCANS must be validated before router startup");
 
         Self {
             pool,
             scan_slots: Arc::new(Semaphore::new(max_concurrent_scans)),
+            scan_scope,
         }
     }
 
@@ -81,6 +92,12 @@ impl Engine {
         let target = target.trim().to_string();
         validate_target(&target)
             .map_err(|error| StartScanError::InvalidTarget(error.to_string()))?;
+
+        // Authorization is checked before capacity, DNS, database writes, or
+        // network work. An allowlist rule never bypasses the SSRF controls below.
+        if !self.scan_scope.allows(&target) {
+            return Err(StartScanError::OutOfScope);
+        }
 
         let permit = self
             .scan_slots
@@ -239,6 +256,178 @@ impl Engine {
         } else {
             info!(scan_id = %scan_id, "Scan completed successfully");
         }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ScanScope {
+    mode: ScanScopeMode,
+    rules: Vec<ScopeRule>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScanScopeMode {
+    Allowlist,
+    Unrestricted,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ScopeRule {
+    Exact(String),
+    DomainSuffix(String),
+    EmailDomain(String),
+    IpNetwork(IpNet),
+}
+
+impl ScanScope {
+    pub(crate) fn unrestricted() -> Self {
+        Self {
+            mode: ScanScopeMode::Unrestricted,
+            rules: Vec::new(),
+        }
+    }
+
+    fn allowlist(value: &str) -> anyhow::Result<Self> {
+        if value.len() > MAX_SCOPE_CONFIG_LENGTH {
+            anyhow::bail!(
+                "{SCAN_ALLOWED_TARGETS_ENV} exceeds the {MAX_SCOPE_CONFIG_LENGTH}-byte limit."
+            );
+        }
+
+        let raw_rules: Vec<_> = value.split(',').map(str::trim).collect();
+        if raw_rules.is_empty() || raw_rules.iter().any(|rule| rule.is_empty()) {
+            anyhow::bail!(
+                "{SCAN_ALLOWED_TARGETS_ENV} must contain a non-empty comma-separated allowlist."
+            );
+        }
+        if raw_rules.len() > MAX_SCOPE_RULES {
+            anyhow::bail!(
+                "{SCAN_ALLOWED_TARGETS_ENV} may contain at most {MAX_SCOPE_RULES} rules."
+            );
+        }
+
+        let rules = raw_rules
+            .into_iter()
+            .map(parse_scope_rule)
+            .collect::<anyhow::Result<Vec<_>>>()?;
+
+        Ok(Self {
+            mode: ScanScopeMode::Allowlist,
+            rules,
+        })
+    }
+
+    pub fn mode_name(&self) -> &'static str {
+        match self.mode {
+            ScanScopeMode::Allowlist => "allowlist",
+            ScanScopeMode::Unrestricted => "unrestricted",
+        }
+    }
+
+    pub fn is_enforced(&self) -> bool {
+        self.mode == ScanScopeMode::Allowlist
+    }
+
+    fn allows(&self, target: &str) -> bool {
+        if self.mode == ScanScopeMode::Unrestricted {
+            return true;
+        }
+
+        let normalized = target.to_ascii_lowercase();
+        let target_type = classify_target(target);
+
+        self.rules.iter().any(|rule| match rule {
+            ScopeRule::Exact(allowed) => normalized == *allowed,
+            ScopeRule::DomainSuffix(suffix) => {
+                target_type == TargetType::Domain
+                    && normalized
+                        .strip_suffix(suffix)
+                        .is_some_and(|prefix| prefix.ends_with('.') && prefix.len() > 1)
+            }
+            ScopeRule::EmailDomain(domain) => {
+                target_type == TargetType::Email
+                    && normalized
+                        .rsplit_once('@')
+                        .is_some_and(|(_, target_domain)| target_domain == domain)
+            }
+            ScopeRule::IpNetwork(network) => normalized
+                .parse::<IpAddr>()
+                .is_ok_and(|address| network.contains(&address)),
+        })
+    }
+}
+
+fn parse_scope_rule(value: &str) -> anyhow::Result<ScopeRule> {
+    let normalized = value.to_ascii_lowercase();
+
+    if normalized == "*" || normalized == "username:*" {
+        anyhow::bail!(
+            "Wildcard-all scope rules are forbidden; use {SCAN_SCOPE_MODE_ENV}=unrestricted explicitly."
+        );
+    }
+
+    if let Some(domain) = normalized.strip_prefix("*.") {
+        validate_domain_scope_rule(domain)?;
+        return Ok(ScopeRule::DomainSuffix(domain.to_string()));
+    }
+
+    if let Some(domain) = normalized.strip_prefix('@') {
+        validate_domain_scope_rule(domain)?;
+        return Ok(ScopeRule::EmailDomain(domain.to_string()));
+    }
+
+    if let Some(username) = normalized.strip_prefix("username:") {
+        if classify_target(username) != TargetType::Username {
+            anyhow::bail!("Invalid username scope rule '{value}'.");
+        }
+        validate_target(username)
+            .map_err(|error| anyhow::anyhow!("Invalid scope rule '{value}': {error}"))?;
+        return Ok(ScopeRule::Exact(username.to_string()));
+    }
+
+    if normalized.contains('/') {
+        let network = normalized
+            .parse::<IpNet>()
+            .map_err(|_| anyhow::anyhow!("Invalid IPv4 CIDR scope rule '{value}'."))?;
+        if !network.addr().is_ipv4() {
+            anyhow::bail!("IPv6 scope rules are not supported yet: '{value}'.");
+        }
+        return Ok(ScopeRule::IpNetwork(network));
+    }
+
+    validate_target(&normalized)
+        .map_err(|error| anyhow::anyhow!("Invalid scope rule '{value}': {error}"))?;
+    Ok(ScopeRule::Exact(normalized))
+}
+
+fn validate_domain_scope_rule(domain: &str) -> anyhow::Result<()> {
+    if classify_target(domain) != TargetType::Domain || !DOMAIN_RE.is_match(domain) {
+        anyhow::bail!("Invalid domain scope rule '{domain}'.");
+    }
+    Ok(())
+}
+
+pub fn configured_scan_scope() -> anyhow::Result<ScanScope> {
+    let mode = match std::env::var(SCAN_SCOPE_MODE_ENV) {
+        Ok(value) => value.trim().to_ascii_lowercase(),
+        Err(std::env::VarError::NotPresent) => "allowlist".to_string(),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            anyhow::bail!("{SCAN_SCOPE_MODE_ENV} must be valid UTF-8.")
+        }
+    };
+
+    match mode.as_str() {
+        "allowlist" => match std::env::var(SCAN_ALLOWED_TARGETS_ENV) {
+            Ok(value) => ScanScope::allowlist(&value),
+            Err(std::env::VarError::NotPresent) => anyhow::bail!(
+                "{SCAN_ALLOWED_TARGETS_ENV} is required when {SCAN_SCOPE_MODE_ENV}=allowlist."
+            ),
+            Err(std::env::VarError::NotUnicode(_)) => {
+                anyhow::bail!("{SCAN_ALLOWED_TARGETS_ENV} must be valid UTF-8.")
+            }
+        },
+        "unrestricted" => Ok(ScanScope::unrestricted()),
+        _ => anyhow::bail!("{SCAN_SCOPE_MODE_ENV} must be either 'allowlist' or 'unrestricted'."),
     }
 }
 
@@ -794,6 +983,44 @@ mod tests {
         assert!(parse_retention_days("3651").is_err());
         assert!(parse_retention_days("-1").is_err());
         assert!(parse_retention_days("abc").is_err());
+    }
+
+    #[test]
+    fn scan_scope_allowlist_matches_only_explicit_rule_types() {
+        let scope = ScanScope::allowlist(
+            "Example.COM,*.example.com,@example.com,username:alice,198.51.100.0/24",
+        )
+        .unwrap();
+
+        assert!(scope.allows("example.com"));
+        assert!(scope.allows("api.example.com"));
+        assert!(scope.allows("deep.api.example.com"));
+        assert!(scope.allows("person@example.com"));
+        assert!(scope.allows("ALICE"));
+        assert!(scope.allows("198.51.100.42"));
+
+        assert!(!scope.allows("badexample.com"));
+        assert!(!scope.allows("person@sub.example.com"));
+        assert!(!scope.allows("bob"));
+        assert!(!scope.allows("198.51.101.42"));
+    }
+
+    #[test]
+    fn scan_scope_rejects_ambiguous_or_unsafe_configuration() {
+        assert!(ScanScope::allowlist("").is_err());
+        assert!(ScanScope::allowlist("example.com,").is_err());
+        assert!(ScanScope::allowlist("*").is_err());
+        assert!(ScanScope::allowlist("username:*").is_err());
+        assert!(ScanScope::allowlist("*.invalid").is_err());
+        assert!(ScanScope::allowlist("2001:db8::/32").is_err());
+    }
+
+    #[test]
+    fn unrestricted_scope_is_an_explicit_mode() {
+        let scope = ScanScope::unrestricted();
+        assert_eq!(scope.mode_name(), "unrestricted");
+        assert!(!scope.is_enforced());
+        assert!(scope.allows("any-public-target.example"));
     }
 
     #[test]

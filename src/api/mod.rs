@@ -1,6 +1,6 @@
 mod rate_limit;
 
-use crate::core::{Engine, StartScanError};
+use crate::core::{Engine, ScanScope, StartScanError};
 use crate::models::{Finding, Scan};
 use crate::sqlx::PgPool;
 use axum::{
@@ -49,6 +49,8 @@ struct AppState {
     api_key: String,
     scan_rate_limiter: RateLimiter,
     auth_failure_rate_limiter: RateLimiter,
+    scope_mode: &'static str,
+    scope_enforced: bool,
 }
 
 #[derive(Deserialize)]
@@ -79,17 +81,26 @@ struct AuthCheckResponse {
 }
 
 #[derive(Serialize)]
+struct CapabilitiesResponse {
+    scope_mode: &'static str,
+    scope_enforced: bool,
+    supported_target_types: [&'static str; 4],
+}
+
+#[derive(Serialize)]
 struct ErrorResponse {
     error: String,
 }
 
-pub fn create_router(pool: PgPool) -> Router {
+pub fn create_router(pool: PgPool, scan_scope: ScanScope) -> Router {
     let api_key = std::env::var("API_KEY").expect("API_KEY must be set before creating the router");
-    build_router(pool, api_key)
+    build_router(pool, api_key, scan_scope)
 }
 
-fn build_router(pool: PgPool, api_key: String) -> Router {
-    let engine = Arc::new(Engine::new(pool.clone()));
+fn build_router(pool: PgPool, api_key: String, scan_scope: ScanScope) -> Router {
+    let scope_mode = scan_scope.mode_name();
+    let scope_enforced = scan_scope.is_enforced();
+    let engine = Arc::new(Engine::new(pool.clone(), scan_scope));
 
     let state = Arc::new(AppState {
         engine,
@@ -100,6 +111,8 @@ fn build_router(pool: PgPool, api_key: String) -> Router {
             AUTH_FAILURE_RATE_LIMIT,
             AUTH_FAILURE_RATE_WINDOW,
         ),
+        scope_mode,
+        scope_enforced,
     });
 
     // Public routes (no auth)
@@ -120,6 +133,7 @@ fn build_router(pool: PgPool, api_key: String) -> Router {
     // Protected API routes (require API key)
     let protected_routes = Router::new()
         .route("/auth/check", get(auth_check))
+        .route("/capabilities", get(capabilities))
         .merge(scan_route)
         .route("/scans/{id}", get(get_scan_status))
         .route("/scans/{id}/results", get(get_scan_results))
@@ -212,6 +226,14 @@ async fn auth_middleware(
 async fn auth_check() -> Json<AuthCheckResponse> {
     Json(AuthCheckResponse {
         authenticated: true,
+    })
+}
+
+async fn capabilities(State(state): State<Arc<AppState>>) -> Json<CapabilitiesResponse> {
+    Json(CapabilitiesResponse {
+        scope_mode: state.scope_mode,
+        scope_enforced: state.scope_enforced,
+        supported_target_types: ["domain", "email", "ipv4", "username"],
     })
 }
 
@@ -386,6 +408,12 @@ fn map_start_scan_error(error: StartScanError) -> (StatusCode, Json<ErrorRespons
             StatusCode::BAD_REQUEST,
             Json(ErrorResponse { error: message }),
         ),
+        StartScanError::OutOfScope => (
+            StatusCode::FORBIDDEN,
+            Json(ErrorResponse {
+                error: StartScanError::OutOfScope.to_string(),
+            }),
+        ),
         StartScanError::Capacity => (
             StatusCode::TOO_MANY_REQUESTS,
             Json(ErrorResponse {
@@ -504,6 +532,10 @@ mod tests {
         assert_eq!(invalid_status, StatusCode::BAD_REQUEST);
         assert_eq!(invalid_body.error, "Target is outside scope.");
 
+        let (scope_status, Json(scope_body)) = map_start_scan_error(StartScanError::OutOfScope);
+        assert_eq!(scope_status, StatusCode::FORBIDDEN);
+        assert!(scope_body.error.contains("authorized scope"));
+
         let (internal_status, Json(internal_body)) = map_start_scan_error(
             StartScanError::Internal(anyhow::anyhow!("database secret detail")),
         );
@@ -531,7 +563,7 @@ mod tests {
         let pool = PgPoolOptions::new()
             .connect_lazy("postgres://user:pass@localhost/db")
             .expect("lazy pool construction should not connect");
-        build_router(pool, TEST_API_KEY.to_string())
+        build_router(pool, TEST_API_KEY.to_string(), ScanScope::unrestricted())
     }
 
     async fn request_status(req: Request) -> Response {

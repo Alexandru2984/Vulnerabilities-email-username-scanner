@@ -37,6 +37,7 @@ dependencies = [
  "dotenvy",
  "futures",
  "hickory-resolver",
+ "ipnet",
  "regex",
  "reqwest",
  "serde",

@@ -29,7 +29,8 @@ async fn main() -> anyhow::Result<()> {
         env!("CARGO_PKG_VERSION")
     );
 
-    validate_runtime_config()?;
+    let scan_scope = validate_runtime_config()?;
+    info!(scope_mode = scan_scope.mode_name(), "Scan scope configured");
 
     // Initialize Database
     let pool = db::init_db().await?;
@@ -48,7 +49,7 @@ async fn main() -> anyhow::Result<()> {
     core::spawn_retention_task(pool.clone())?;
 
     // Setup Router
-    let app = api::create_router(pool);
+    let app = api::create_router(pool, scan_scope);
 
     // Start Server
     let host = std::env::var("HOST").unwrap_or_else(|_| "0.0.0.0".to_string());
@@ -75,11 +76,11 @@ fn validate_api_key_config() -> anyhow::Result<()> {
     validate_api_key_value(api_key.trim())
 }
 
-fn validate_runtime_config() -> anyhow::Result<()> {
+fn validate_runtime_config() -> anyhow::Result<core::ScanScope> {
     validate_api_key_config()?;
     core::configured_max_concurrent_scans()?;
     core::configured_retention_days()?;
-    Ok(())
+    core::configured_scan_scope()
 }
 
 fn validate_api_key_value(api_key: &str) -> anyhow::Result<()> {

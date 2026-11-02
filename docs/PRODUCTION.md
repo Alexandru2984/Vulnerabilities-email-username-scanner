@@ -17,6 +17,8 @@ Set these in `.env` before deploying:
 - `DB_ACQUIRE_TIMEOUT_SECS`: optional DB acquire timeout, default `5`, allowed range `1`-`60`.
 - `DB_IDLE_TIMEOUT_SECS`: optional DB idle timeout, default `300`, allowed range `30`-`3600`.
 - `SCAN_RETENTION_DAYS`: optional retention window for scans and findings, default `90`, allowed range `0`-`3650`; `0` disables the background purge.
+- `SCAN_SCOPE_MODE`: keep the default `allowlist` in production. `unrestricted` is an explicit high-risk opt-out.
+- `SCAN_ALLOWED_TARGETS`: required in allowlist mode. Accepts comma-separated exact targets, `*.domain.example` subdomains, `@domain.example` email domains, `username:name`, and IPv4 CIDRs. Authorization does not bypass SSRF restrictions.
 
 Generate secrets with:
 

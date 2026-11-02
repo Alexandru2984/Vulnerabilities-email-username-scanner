@@ -12,6 +12,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const scanForm      = $('scan-form');
     const targetError   = $('target-error');
     const targetIcon    = $('target-icon');
+    const scopeStatus   = $('scope-status');
     const scanBtn       = $('scan-btn');
     const statusContainer = $('status-container');
     const statusText    = $('scan-status');
@@ -107,7 +108,23 @@ document.addEventListener('DOMContentLoaded', () => {
     function showScanUI() {
         authSection.classList.add('hidden');
         scanSection.classList.remove('hidden');
+        void loadCapabilities();
         requestAnimationFrame(() => targetInput.focus());
+    }
+
+    async function loadCapabilities() {
+        try {
+            const res = await fetch('/api/capabilities', {
+                headers: { 'X-API-Key': sessionStorage.getItem('api_key') || '' }
+            });
+            if (!res.ok) throw new Error('Capabilities unavailable');
+            const capabilities = await res.json();
+            scopeStatus.textContent = capabilities.scope_enforced
+                ? 'The server allowlist is enforced.'
+                : 'Warning: server scope is unrestricted.';
+        } catch {
+            scopeStatus.textContent = 'Scope status unavailable; the server remains authoritative.';
+        }
     }
 
     async function validateStoredSession(key) {

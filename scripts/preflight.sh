@@ -62,6 +62,19 @@ esac
 MAX_CONCURRENT_SCANS_VALUE="${MAX_CONCURRENT_SCANS:-3}"
 require_int_range "MAX_CONCURRENT_SCANS" "$MAX_CONCURRENT_SCANS_VALUE" 1 64
 
+SCAN_SCOPE_MODE_VALUE="${SCAN_SCOPE_MODE:-allowlist}"
+case "$SCAN_SCOPE_MODE_VALUE" in
+    allowlist)
+        [ "${SCAN_ALLOWED_TARGETS:-}" != "" ] || fail "SCAN_ALLOWED_TARGETS is required in allowlist mode."
+        [ "$SCAN_ALLOWED_TARGETS" != "*" ] || fail "Wildcard-all scope is forbidden; use unrestricted mode explicitly."
+        ;;
+    unrestricted)
+        ;;
+    *)
+        fail "SCAN_SCOPE_MODE must be either allowlist or unrestricted."
+        ;;
+esac
+
 DB_MAX_CONNECTIONS_VALUE="${DB_MAX_CONNECTIONS:-10}"
 DB_MIN_CONNECTIONS_VALUE="${DB_MIN_CONNECTIONS:-2}"
 DB_ACQUIRE_TIMEOUT_SECS_VALUE="${DB_ACQUIRE_TIMEOUT_SECS:-5}"
