@@ -13,6 +13,9 @@ Set these in `.env` before deploying:
 - `APP_DB_PASSWORD`: a separate random password for the application login.
 - `DATABASE_URL`: use `APP_DB_USER`/`APP_DB_PASSWORD`; for Docker Compose, use host `postgres`; for local `cargo run`, `run.sh` rewrites it to `127.0.0.1:5454`.
 - `MAX_CONCURRENT_SCANS`: optional scan worker limit, default `3`, allowed range `1`-`64`.
+- `SCAN_TIMEOUT_SECS`: hard scan deadline, default `300`, range `30`-`900`.
+- `MAX_FINDINGS_PER_SCAN`: hard finding-ingestion limit, default `2500`, range `1`-`10000`. Hitting it aborts remaining plugin tasks and marks the scan `partial`.
+- `MAX_USERNAME_SITES`: deterministic username-provider fan-out cap, default `150`, range `1`-`500`; each selected provider can receive one baseline probe and one requested-username lookup.
 - `DB_MAX_CONNECTIONS`: optional Postgres pool max, default `10`, allowed range `1`-`64`.
 - `DB_MIN_CONNECTIONS`: optional Postgres pool minimum, default `2`, allowed range `0`-`64`; must be less than or equal to `DB_MAX_CONNECTIONS`.
 - `DB_ACQUIRE_TIMEOUT_SECS`: optional DB acquire timeout, default `5`, allowed range `1`-`60`.
@@ -156,3 +159,18 @@ Data deletion:
 - Running scans must be cancelled before deletion. Deletion is permanent; use
   the encrypted backup/restore process for disaster recovery, not as an
   end-user undo mechanism.
+
+Budget behavior:
+
+- Budget values are validated before the listener starts. A finding-budget hit
+  aborts outstanding plugin tasks, increments `scan_budget_exhaustions_total`,
+  and leaves already persisted results available under the `partial` status.
+- Per-response body limits and the fixed 13-port list remain enforced in
+  addition to these configurable scan-level limits.
+- Username lookups disable redirects and automatic HTTP retries so each selected
+  provider receives at most two application requests. Aggregate request/byte
+  accounting across all plugins remains a separate roadmap item.
+- If a rollout must be rolled back, retain support for the new `partial` status.
+  Releases before the budget migration cannot decode such rows. Check for
+  `partial` scans before selecting an older image; prefer reverting the
+  regression while preserving the status decoder and database constraint.

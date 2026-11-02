@@ -13,7 +13,15 @@ use tokio::sync::mpsc;
 use tracing::{info, warn};
 use uuid::Uuid;
 
-pub struct UsernameFootprintPlugin;
+pub struct UsernameFootprintPlugin {
+    max_sites: usize,
+}
+
+impl UsernameFootprintPlugin {
+    pub fn new(max_sites: usize) -> Self {
+        Self { max_sites }
+    }
+}
 
 #[derive(Deserialize, Debug)]
 struct SherlockSite {
@@ -65,6 +73,25 @@ const NOT_FOUND_INDICATORS: &[&str] = &[
 // Load JSON at compile time
 const SHERLOCK_DATA: &str = include_str!("sherlock_data.json");
 
+fn select_sites(data: &str, max_sites: usize) -> anyhow::Result<Vec<(String, SherlockSite)>> {
+    let parsed: serde_json::Value = serde_json::from_str(data)?;
+    let mut sites = Vec::new();
+    if let Some(map) = parsed.as_object() {
+        for (name, value) in map {
+            if let Ok(site) = serde_json::from_value::<SherlockSite>(value.clone())
+                && site.error_type == "status_code"
+            {
+                sites.push((name.clone(), site));
+            }
+        }
+    }
+
+    // Select once for both phases so dataset growth cannot bypass the cap.
+    sites.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+    sites.truncate(max_sites);
+    Ok(sites)
+}
+
 #[async_trait]
 impl Plugin for UsernameFootprintPlugin {
     fn name(&self) -> &'static str {
@@ -92,26 +119,18 @@ impl Plugin for UsernameFootprintPlugin {
             .connect_timeout(Duration::from_secs(5))
             .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
             .redirect(Policy::none())
+            .retry(reqwest::retry::never())
             .build()?;
 
         let client = Arc::new(client);
 
-        let parsed_json: serde_json::Value = match serde_json::from_str(SHERLOCK_DATA) {
-            Ok(data) => data,
+        let sites = match select_sites(SHERLOCK_DATA, self.max_sites) {
+            Ok(sites) => sites,
             Err(e) => {
                 warn!("Failed to parse sherlock data: {}", e);
                 return Ok(());
             }
         };
-
-        let mut sites = HashMap::new();
-        if let Some(map) = parsed_json.as_object() {
-            for (key, val) in map {
-                if let Ok(site) = serde_json::from_value::<SherlockSite>(val.clone()) {
-                    sites.insert(key.clone(), site);
-                }
-            }
-        }
 
         // Phase 1: Probe with a definitely-nonexistent user to get baseline responses
         // This detects sites that return 200 for any username (soft 404)
@@ -121,7 +140,6 @@ impl Plugin for UsernameFootprintPlugin {
 
         let status_code_sites: Vec<(String, String)> = sites
             .iter()
-            .filter(|(_, site)| site.error_type == "status_code")
             .map(|(name, site)| (name.clone(), site.url.clone()))
             .collect();
 
@@ -164,10 +182,6 @@ impl Plugin for UsernameFootprintPlugin {
         // Phase 2: Check actual username with false-positive filtering
         let mut tasks = Vec::new();
         for (site_name, site_data) in &sites {
-            if site_data.error_type != "status_code" {
-                continue;
-            }
-
             let url = site_data.url.replace("{}", &username);
             let site_name = site_name.clone();
             let client = client.clone();
@@ -258,4 +272,25 @@ impl Plugin for UsernameFootprintPlugin {
 struct ProbeResult {
     status: u16,
     body_len: usize,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_selection_filters_before_capping_and_is_reproducible() {
+        let dataset = r#"{
+            "Zeta": {"url":"https://zeta.example/{}", "errorType":"status_code"},
+            "metadata": "ignored",
+            "Alpha": {"url":"https://alpha.example/{}", "errorType":"status_code"},
+            "Beta": {"url":"https://beta.example/{}", "errorType":"message"},
+            "Gamma": {"url":"https://gamma.example/{}", "errorType":"status_code"}
+        }"#;
+        let selected = select_sites(dataset, 2).unwrap();
+        let names: Vec<_> = selected.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["Alpha", "Gamma"]);
+        assert_eq!(select_sites(SHERLOCK_DATA, 1).unwrap().len(), 1);
+        assert_eq!(select_sites(SHERLOCK_DATA, 150).unwrap().len(), 150);
+    }
 }

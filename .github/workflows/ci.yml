@@ -23,6 +23,21 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       CARGO_TARGET_DIR: /tmp/recon-cargo-target
+      TEST_DATABASE_URL: postgres://recon_test:recon_test_only@127.0.0.1:5432/recon_budget_test
+    services:
+      postgres:
+        image: postgres:16-alpine@sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea
+        env:
+          POSTGRES_USER: recon_test
+          POSTGRES_PASSWORD: recon_test_only
+          POSTGRES_DB: recon_budget_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U recon_test -d recon_budget_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -53,6 +68,9 @@ jobs:
 
       - name: Run tests
         run: cargo test --locked
+
+      - name: Run isolated PostgreSQL integration tests
+        run: cargo test --locked postgres_ -- --ignored
 
       - name: Install cargo-audit
         run: |

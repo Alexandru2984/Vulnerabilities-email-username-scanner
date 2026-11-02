@@ -117,6 +117,7 @@ fn validate_api_key_config() -> anyhow::Result<()> {
 fn validate_runtime_config() -> anyhow::Result<(core::ScanScope, String)> {
     validate_api_key_config()?;
     core::configured_max_concurrent_scans()?;
+    core::configured_scan_limits()?;
     core::configured_retention_days()?;
     core::configured_audit_retention_days()?;
     let scan_scope = core::configured_scan_scope()?;

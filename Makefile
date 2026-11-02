@@ -1,4 +1,4 @@
-.PHONY: fmt fmt-check clippy test audit docker-config docker-build preflight check
+.PHONY: fmt fmt-check clippy test test-postgres audit docker-config docker-build preflight check
 
 fmt:
 	cargo fmt
@@ -11,6 +11,9 @@ clippy:
 
 test:
 	CARGO_TARGET_DIR=$${CARGO_TARGET_DIR:-/tmp/recon-cargo-target} cargo test --locked
+
+test-postgres:
+	bash scripts/test-postgres.sh
 
 audit:
 	cargo audit

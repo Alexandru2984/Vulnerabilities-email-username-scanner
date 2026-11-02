@@ -46,6 +46,30 @@ pub async fn init_db() -> anyhow::Result<PgPool> {
     Ok(pool)
 }
 
+#[cfg(test)]
+pub(crate) async fn test_pool() -> PgPool {
+    // Ignored integration tests must opt into a dedicated local database. Never
+    // fall back to DATABASE_URL, which may name the production database.
+    let value = env::var("TEST_DATABASE_URL")
+        .expect("set TEST_DATABASE_URL to an isolated recon_budget_test database");
+    let url = reqwest::Url::parse(&value).expect("invalid TEST_DATABASE_URL");
+    assert!(matches!(url.host_str(), Some("127.0.0.1" | "localhost")));
+    assert_eq!(url.path(), "/recon_budget_test");
+    let pool = PgPoolOptions::new()
+        .max_connections(3)
+        .acquire_timeout(Duration::from_secs(5))
+        .connect(&value)
+        .await
+        .expect("isolated PostgreSQL must be available");
+    Migrator::new(Path::new("./migrations"))
+        .await
+        .unwrap()
+        .run(&pool)
+        .await
+        .unwrap();
+    pool
+}
+
 fn configured_db_pool() -> anyhow::Result<DbPoolConfig> {
     let max_connections = parse_env_u32(
         "DB_MAX_CONNECTIONS",

@@ -132,9 +132,10 @@ document.addEventListener('DOMContentLoaded', () => {
             });
             if (!res.ok) throw new Error('Capabilities unavailable');
             const capabilities = await res.json();
-            scopeStatus.textContent = capabilities.scope_enforced
+            const scopeText = capabilities.scope_enforced
                 ? 'The server allowlist is enforced.'
                 : 'Warning: server scope is unrestricted.';
+            scopeStatus.textContent = `${scopeText} Limits: ${capabilities.max_findings_per_scan} findings, ${capabilities.scan_timeout_seconds}s, ${capabilities.max_username_sites} username providers.`;
         } catch {
             scopeStatus.textContent = 'Scope status unavailable; the server remains authoritative.';
         }
@@ -255,13 +256,13 @@ document.addEventListener('DOMContentLoaded', () => {
             if (!sRes.ok) return;
             const sData = await sRes.json();
             const status = (sData.status || '').toLowerCase();
-            statusText.textContent = status;
+            statusText.textContent = status === 'partial' ? 'partial — finding limit reached' : status;
             progressBar.setAttribute('aria-valuetext', `Scan status: ${status || 'unknown'}`);
 
             cancelScanBtn.classList.toggle('hidden', status !== 'running');
-            deleteScanBtn.classList.toggle('hidden', !['completed', 'failed', 'cancelled'].includes(status));
+            deleteScanBtn.classList.toggle('hidden', !['completed', 'partial', 'failed', 'cancelled'].includes(status));
 
-            if (['completed', 'failed', 'cancelled'].includes(status)) {
+            if (['completed', 'partial', 'failed', 'cancelled'].includes(status)) {
                 shouldContinue = false;
                 stopPolling();
                 progressFill.className = status === 'completed'
@@ -434,7 +435,7 @@ document.addEventListener('DOMContentLoaded', () => {
         content.append(target, meta);
 
         const status = document.createElement('span');
-        const safeStatus = ['running', 'completed', 'failed', 'cancelled'].includes(scan.status)
+        const safeStatus = ['running', 'completed', 'partial', 'failed', 'cancelled'].includes(scan.status)
             ? scan.status
             : 'unknown';
         status.className = `history-status history-status-${safeStatus}`;
@@ -453,7 +454,7 @@ document.addEventListener('DOMContentLoaded', () => {
         statusContainer.classList.remove('hidden');
         scanTargetDisplay.textContent = scan.target || '';
         const status = String(scan.status || '').toLowerCase();
-        statusText.textContent = status || 'loading';
+        statusText.textContent = status === 'partial' ? 'partial — finding limit reached' : status || 'loading';
         statusBadge.querySelector('.pulse-dot').className = `pulse-dot ${status}`;
         progressFill.className = status === 'completed'
             ? 'progress-fill done'
@@ -462,7 +463,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 : 'progress-fill stopped';
         progressBar.setAttribute('aria-valuetext', `Scan status: ${status || 'loading'}`);
         cancelScanBtn.classList.toggle('hidden', status !== 'running');
-        deleteScanBtn.classList.toggle('hidden', !['completed', 'failed', 'cancelled'].includes(status));
+        deleteScanBtn.classList.toggle('hidden', !['completed', 'partial', 'failed', 'cancelled'].includes(status));
         resetScanBtn();
         schedulePoll(0);
         statusContainer.scrollIntoView({ behavior: 'smooth', block: 'start' });

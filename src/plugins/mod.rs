@@ -42,13 +42,13 @@ pub trait Plugin: Send + Sync {
 }
 
 /// Helper function to register all available plugins
-pub fn get_all_plugins() -> Vec<Box<dyn Plugin>> {
+pub fn get_all_plugins(max_username_sites: usize) -> Vec<Box<dyn Plugin>> {
     vec![
         Box::new(subdomain::CrtShPlugin),
         Box::new(dns::DnsPlugin),
         Box::new(http::HttpPlugin),
         Box::new(email_breach::EmailBreachPlugin),
-        Box::new(username::UsernameFootprintPlugin),
+        Box::new(username::UsernameFootprintPlugin::new(max_username_sites)),
         Box::new(port_scanner::PortScannerPlugin),
         Box::new(ip_info::IpInfoPlugin),
         Box::new(tech_stack::TechStackPlugin),

@@ -27,6 +27,7 @@ pub struct ScanSummary {
 pub enum ScanStatus {
     Running,
     Completed,
+    Partial,
     Failed,
     Cancelled,
 }
@@ -37,6 +38,7 @@ impl<'row> FromRow<'row, PgRow> for Scan {
         let status = match raw_status.as_str() {
             "running" => ScanStatus::Running,
             "completed" => ScanStatus::Completed,
+            "partial" => ScanStatus::Partial,
             "failed" => ScanStatus::Failed,
             "cancelled" => ScanStatus::Cancelled,
             _ => return Err(invalid_enum_value("scan status", &raw_status)),

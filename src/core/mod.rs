@@ -9,7 +9,10 @@ use reqwest::{Client, redirect::Policy};
 use serde::de::DeserializeOwned;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::{Arc, LazyLock};
+use std::sync::{
+    Arc, LazyLock,
+    atomic::{AtomicU64, Ordering},
+};
 use std::time::Duration;
 use tokio::sync::{Mutex, Semaphore, mpsc};
 use tokio::task::JoinSet;
@@ -78,8 +81,16 @@ impl std::error::Error for CancelScanError {
 /// Maximum response body size plugins are allowed to read (5 MB)
 pub const MAX_BODY_SIZE: usize = 5 * 1024 * 1024;
 
-/// Global scan timeout (5 minutes)
-const SCAN_TIMEOUT: Duration = Duration::from_secs(300);
+const DEFAULT_SCAN_TIMEOUT_SECS: u64 = 300;
+const MIN_SCAN_TIMEOUT_SECS: u64 = 30;
+const MAX_SCAN_TIMEOUT_SECS: u64 = 900;
+const SCAN_TIMEOUT_SECS_ENV: &str = "SCAN_TIMEOUT_SECS";
+const DEFAULT_MAX_FINDINGS_PER_SCAN: usize = 2_500;
+const MAX_ALLOWED_FINDINGS_PER_SCAN: usize = 10_000;
+const MAX_FINDINGS_PER_SCAN_ENV: &str = "MAX_FINDINGS_PER_SCAN";
+const DEFAULT_MAX_USERNAME_SITES: usize = 150;
+const MAX_ALLOWED_USERNAME_SITES: usize = 500;
+const MAX_USERNAME_SITES_ENV: &str = "MAX_USERNAME_SITES";
 /// Maximum time allowed for SSRF DNS resolution before the target is rejected.
 const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_MAX_CONCURRENT_SCANS: usize = 3;
@@ -98,23 +109,36 @@ const MAX_SCOPE_CONFIG_LENGTH: usize = 16 * 1024;
 /// How often the background retention task sweeps for expired scans.
 const RETENTION_SWEEP_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
+#[derive(Clone, Copy, Debug)]
+pub struct ScanLimits {
+    pub timeout: Duration,
+    pub max_findings: usize,
+    pub max_username_sites: usize,
+}
+
 pub struct Engine {
     pool: PgPool,
     scan_slots: Arc<Semaphore>,
     scan_scope: ScanScope,
     active_scans: Arc<Mutex<HashMap<Uuid, CancellationToken>>>,
+    scan_limits: ScanLimits,
+    budget_exhaustions: Arc<AtomicU64>,
 }
 
 impl Engine {
     pub fn new(pool: PgPool, scan_scope: ScanScope) -> Self {
         let max_concurrent_scans = configured_max_concurrent_scans()
             .expect("MAX_CONCURRENT_SCANS must be validated before router startup");
+        let scan_limits =
+            configured_scan_limits().expect("scan limits must be validated before router startup");
 
         Self {
             pool,
             scan_slots: Arc::new(Semaphore::new(max_concurrent_scans)),
             scan_scope,
             active_scans: Arc::new(Mutex::new(HashMap::new())),
+            scan_limits,
+            budget_exhaustions: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -172,65 +196,38 @@ impl Engine {
         // Step 5: Spawn worker with global timeout
         let pool_clone = self.pool.clone();
         let active_scans = self.active_scans.clone();
+        let scan_limits = self.scan_limits;
+        let budget_exhaustions = self.budget_exhaustions.clone();
         tokio::spawn(async move {
             let _permit = permit;
             let outcome = tokio::select! {
                 biased;
                 () = cancellation.cancelled() => ScanWorkerOutcome::Cancelled,
                 result = tokio::time::timeout(
-                    SCAN_TIMEOUT,
-                    Self::run_plugins(scan_id, target, resolved_ip, pool_clone.clone()),
+                    scan_limits.timeout,
+                    Self::run_plugins(
+                        scan_id,
+                        target,
+                        resolved_ip,
+                        pool_clone.clone(),
+                        scan_limits,
+                        budget_exhaustions.clone(),
+                        get_all_plugins(scan_limits.max_username_sites),
+                    ),
                 ) => match result {
-                    Ok(()) => ScanWorkerOutcome::Completed,
+                    Ok(PluginRunOutcome::Completed) => ScanWorkerOutcome::Completed,
+                    Ok(PluginRunOutcome::FindingBudgetExhausted) => {
+                        ScanWorkerOutcome::FindingBudgetExhausted
+                    }
                     Err(_) => ScanWorkerOutcome::TimedOut,
                 },
             };
 
-            match outcome {
-                ScanWorkerOutcome::Completed => {
-                    let res = crate::sqlx::query(
-                        r#"
-                        UPDATE scans
-                        SET status = 'completed', completed_at = $1
-                        WHERE id = $2 AND status = 'running'
-                        "#,
-                    )
-                    .bind(Utc::now())
-                    .bind(scan_id)
-                    .execute(&pool_clone)
-                    .await;
-
-                    match res {
-                        Ok(result) if result.rows_affected() > 0 => {
-                            info!(scan_id = %scan_id, "Scan completed successfully");
-                        }
-                        Ok(_) => {}
-                        Err(e) => {
-                            error!(scan_id = %scan_id, "Failed to mark scan as completed: {}", e);
-                        }
-                    }
-                }
-                ScanWorkerOutcome::TimedOut => {
-                    warn!(scan_id = %scan_id, "Scan timed out after {:?}", SCAN_TIMEOUT);
-                    let res = crate::sqlx::query(
-                        r#"
-                        UPDATE scans
-                        SET status = 'failed', completed_at = $1
-                        WHERE id = $2 AND status = 'running'
-                        "#,
-                    )
-                    .bind(Utc::now())
-                    .bind(scan_id)
-                    .execute(&pool_clone)
-                    .await;
-
-                    if let Err(e) = res {
-                        error!(scan_id = %scan_id, "Failed to mark timed-out scan as failed: {}", e);
-                    }
-                }
-                ScanWorkerOutcome::Cancelled => {
-                    info!(scan_id = %scan_id, "Scan worker cancelled");
-                }
+            if outcome == ScanWorkerOutcome::TimedOut {
+                budget_exhaustions.fetch_add(1, Ordering::Relaxed);
+            }
+            if let Err(source) = finish_scan(&pool_clone, scan_id, outcome).await {
+                error!(error = ?source, scan_id = %scan_id, "Failed to persist scan outcome");
             }
 
             active_scans.lock().await.remove(&scan_id);
@@ -279,8 +276,23 @@ impl Engine {
         self.active_scans.lock().await.len()
     }
 
-    async fn run_plugins(scan_id: Uuid, target: String, resolved_ip: Option<IpAddr>, pool: PgPool) {
-        let plugins = get_all_plugins();
+    pub fn scan_limits(&self) -> ScanLimits {
+        self.scan_limits
+    }
+
+    pub fn budget_exhaustions(&self) -> u64 {
+        self.budget_exhaustions.load(Ordering::Relaxed)
+    }
+
+    async fn run_plugins(
+        scan_id: Uuid,
+        target: String,
+        resolved_ip: Option<IpAddr>,
+        pool: PgPool,
+        scan_limits: ScanLimits,
+        budget_exhaustions: Arc<AtomicU64>,
+        plugins: Vec<Box<dyn crate::plugins::Plugin>>,
+    ) -> PluginRunOutcome {
         let (tx, mut rx) = mpsc::channel::<Finding>(100);
 
         let target_type = classify_target(&target);
@@ -320,7 +332,20 @@ impl Engine {
         drop(tx);
 
         // Process findings
+        let mut finding_budget = FindingBudget::new(scan_limits.max_findings);
         while let Some(finding) = rx.recv().await {
+            if !finding_budget.try_consume() {
+                budget_exhaustions.fetch_add(1, Ordering::Relaxed);
+                warn!(
+                    scan_id = %scan_id,
+                    max_findings = scan_limits.max_findings,
+                    "Finding budget exhausted; aborting remaining plugin work"
+                );
+                plugin_tasks.abort_all();
+                while plugin_tasks.join_next().await.is_some() {}
+                return PluginRunOutcome::FindingBudgetExhausted;
+            }
+
             let res = crate::sqlx::query(
                 r#"
                 INSERT INTO findings (id, scan_id, plugin_name, finding_type, data, severity, created_at)
@@ -349,14 +374,68 @@ impl Engine {
                 error!("Plugin task failed to join: {}", e);
             }
         }
+
+        PluginRunOutcome::Completed
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ScanWorkerOutcome {
     Completed,
+    FindingBudgetExhausted,
     TimedOut,
     Cancelled,
+}
+
+async fn finish_scan(
+    pool: &PgPool,
+    scan_id: Uuid,
+    outcome: ScanWorkerOutcome,
+) -> anyhow::Result<()> {
+    let status = match outcome {
+        ScanWorkerOutcome::Completed => "completed",
+        ScanWorkerOutcome::FindingBudgetExhausted => "partial",
+        ScanWorkerOutcome::TimedOut => "failed",
+        // The cancellation endpoint already committed the terminal status.
+        ScanWorkerOutcome::Cancelled => return Ok(()),
+    };
+
+    crate::sqlx::query(
+        "UPDATE scans SET status = $1, completed_at = $2 WHERE id = $3 AND status = 'running'",
+    )
+    .bind(status)
+    .bind(Utc::now())
+    .bind(scan_id)
+    .execute(pool)
+    .await?;
+    info!(scan_id = %scan_id, status, "Scan worker finished");
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PluginRunOutcome {
+    Completed,
+    FindingBudgetExhausted,
+}
+
+#[derive(Debug)]
+struct FindingBudget {
+    limit: usize,
+    consumed: usize,
+}
+
+impl FindingBudget {
+    fn new(limit: usize) -> Self {
+        Self { limit, consumed: 0 }
+    }
+
+    fn try_consume(&mut self) -> bool {
+        if self.consumed >= self.limit {
+            return false;
+        }
+        self.consumed += 1;
+        true
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -683,6 +762,56 @@ fn parse_max_concurrent_scans(value: &str) -> anyhow::Result<usize> {
         anyhow::bail!(
             "{MAX_CONCURRENT_SCANS_ENV} must be between 1 and {MAX_ALLOWED_CONCURRENT_SCANS}."
         );
+    }
+
+    Ok(parsed)
+}
+
+pub fn configured_scan_limits() -> anyhow::Result<ScanLimits> {
+    let timeout_seconds = configured_bounded_u64(
+        SCAN_TIMEOUT_SECS_ENV,
+        DEFAULT_SCAN_TIMEOUT_SECS,
+        MIN_SCAN_TIMEOUT_SECS,
+        MAX_SCAN_TIMEOUT_SECS,
+    )?;
+    let max_findings = configured_bounded_u64(
+        MAX_FINDINGS_PER_SCAN_ENV,
+        DEFAULT_MAX_FINDINGS_PER_SCAN as u64,
+        1,
+        MAX_ALLOWED_FINDINGS_PER_SCAN as u64,
+    )? as usize;
+    let max_username_sites = configured_bounded_u64(
+        MAX_USERNAME_SITES_ENV,
+        DEFAULT_MAX_USERNAME_SITES as u64,
+        1,
+        MAX_ALLOWED_USERNAME_SITES as u64,
+    )? as usize;
+
+    Ok(ScanLimits {
+        timeout: Duration::from_secs(timeout_seconds),
+        max_findings,
+        max_username_sites,
+    })
+}
+
+fn configured_bounded_u64(name: &str, default: u64, min: u64, max: u64) -> anyhow::Result<u64> {
+    match std::env::var(name) {
+        Ok(value) => parse_bounded_u64(&value, name, min, max),
+        Err(std::env::VarError::NotPresent) => Ok(default),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            Err(anyhow::anyhow!("{name} must be valid UTF-8."))
+        }
+    }
+}
+
+fn parse_bounded_u64(value: &str, name: &str, min: u64, max: u64) -> anyhow::Result<u64> {
+    let parsed = value
+        .trim()
+        .parse::<u64>()
+        .map_err(|_| anyhow::anyhow!("{name} must be an integer between {min} and {max}."))?;
+
+    if !(min..=max).contains(&parsed) {
+        anyhow::bail!("{name} must be between {min} and {max}.");
     }
 
     Ok(parsed)
@@ -1062,7 +1191,152 @@ pub async fn read_body_limited(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::FindingSeverity;
+    use crate::plugins::Plugin;
+    use std::sync::atomic::AtomicBool;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    struct DropSignal(Arc<AtomicBool>);
+
+    impl Drop for DropSignal {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    struct SyntheticPlugin {
+        dropped: Arc<AtomicBool>,
+        finding_count: usize,
+        wait_after_sending: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl Plugin for SyntheticPlugin {
+        fn name(&self) -> &'static str {
+            "synthetic_budget_test"
+        }
+
+        async fn run(
+            &self,
+            scan_id: Uuid,
+            _target: &str,
+            _resolved_ip: Option<IpAddr>,
+            _target_type: TargetType,
+            out_chan: mpsc::Sender<Finding>,
+        ) -> anyhow::Result<()> {
+            let _drop_signal = DropSignal(self.dropped.clone());
+            for index in 0..self.finding_count {
+                out_chan
+                    .send(Finding {
+                        id: Uuid::new_v4(),
+                        scan_id,
+                        plugin_name: self.name().to_string(),
+                        finding_type: "test".to_string(),
+                        data: serde_json::json!({ "index": index }),
+                        severity: FindingSeverity::Info,
+                        created_at: Utc::now(),
+                    })
+                    .await?;
+            }
+            if self.wait_after_sending {
+                std::future::pending::<()>().await;
+            }
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated PostgreSQL via TEST_DATABASE_URL"]
+    async fn postgres_finding_budget_aborts_workers_and_preserves_partial_results() {
+        let pool = crate::db::test_pool().await;
+        let limits = ScanLimits {
+            timeout: Duration::from_secs(30),
+            max_findings: 2,
+            max_username_sites: 1,
+        };
+
+        // The exact-limit case must complete; the overflow case must stop the
+        // pending task, retain exactly two rows, and persist a partial status.
+        for (finding_count, expected) in [
+            (2, PluginRunOutcome::Completed),
+            (3, PluginRunOutcome::FindingBudgetExhausted),
+        ] {
+            let id = Uuid::new_v4();
+            crate::sqlx::query(
+                "INSERT INTO scans (id, target, status) VALUES ($1, 'synthetic_test', 'running')",
+            )
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+            let dropped = Arc::new(AtomicBool::new(false));
+            let counter = Arc::new(AtomicU64::new(0));
+            let plugin = SyntheticPlugin {
+                dropped: dropped.clone(),
+                finding_count,
+                wait_after_sending: finding_count > limits.max_findings,
+            };
+            let outcome = tokio::time::timeout(
+                Duration::from_secs(5),
+                Engine::run_plugins(
+                    id,
+                    "synthetic_test".to_string(),
+                    None,
+                    pool.clone(),
+                    limits,
+                    counter.clone(),
+                    vec![Box::new(plugin)],
+                ),
+            )
+            .await
+            .expect("finding ingestion must finish and abort pending plugin work");
+            assert_eq!(outcome, expected);
+            assert!(dropped.load(Ordering::SeqCst));
+            assert_eq!(
+                counter.load(Ordering::Relaxed),
+                u64::from(expected == PluginRunOutcome::FindingBudgetExhausted)
+            );
+            let saved = crate::sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM findings WHERE scan_id = $1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(saved, 2);
+
+            let worker_outcome = match outcome {
+                PluginRunOutcome::Completed => ScanWorkerOutcome::Completed,
+                PluginRunOutcome::FindingBudgetExhausted => {
+                    ScanWorkerOutcome::FindingBudgetExhausted
+                }
+            };
+            finish_scan(&pool, id, worker_outcome).await.unwrap();
+            let scan = crate::sqlx::query_as::<_, crate::models::Scan>(
+                "SELECT id, target, status, created_at, completed_at FROM scans WHERE id = $1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert!(scan.completed_at.is_some());
+            assert_eq!(
+                scan.status,
+                if expected == PluginRunOutcome::Completed {
+                    crate::models::ScanStatus::Completed
+                } else {
+                    crate::models::ScanStatus::Partial
+                }
+            );
+
+            crate::sqlx::query("DELETE FROM scans WHERE id = $1")
+                .bind(id)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        pool.close().await;
+    }
 
     async fn local_response(raw_response: &'static str) -> reqwest::Response {
         let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
@@ -1119,6 +1393,25 @@ mod tests {
         assert!(parse_max_concurrent_scans("0").is_err());
         assert!(parse_max_concurrent_scans("65").is_err());
         assert!(parse_max_concurrent_scans("abc").is_err());
+    }
+
+    #[test]
+    fn scan_budget_values_are_strictly_bounded() {
+        assert_eq!(parse_bounded_u64(" 30 ", "TEST", 30, 900).unwrap(), 30);
+        assert_eq!(parse_bounded_u64("900", "TEST", 30, 900).unwrap(), 900);
+        assert!(parse_bounded_u64("29", "TEST", 30, 900).is_err());
+        assert!(parse_bounded_u64("901", "TEST", 30, 900).is_err());
+        assert!(parse_bounded_u64("-1", "TEST", 30, 900).is_err());
+        assert!(parse_bounded_u64("forever", "TEST", 30, 900).is_err());
+    }
+
+    #[test]
+    fn finding_budget_has_no_off_by_one_overrun() {
+        let mut budget = FindingBudget::new(2);
+        assert!(budget.try_consume());
+        assert!(budget.try_consume());
+        assert!(!budget.try_consume());
+        assert_eq!(budget.consumed, 2);
     }
 
     #[test]

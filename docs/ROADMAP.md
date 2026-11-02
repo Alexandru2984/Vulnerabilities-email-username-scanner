@@ -12,8 +12,8 @@ change. Production deployment is a separate, explicitly verified step.
   deny policy; use service tokens for automation.
 - Add proof-of-authorization modes: organization allowlist, DNS TXT challenge,
   or signed approval record. Default to passive plugins until approved.
-- Add per-scan and global budgets: requests, bytes, findings, duration, ports,
-  domains, and third-party calls.
+- Extend the shipped hard concurrency, duration, finding, response-body, port,
+  and username-provider fan-out budgets with aggregate request/byte accounting.
 - Add cgroup limits (`memory`, `CPU`, `PIDs`) and alert before OOM.
 - Enforce egress deny rules for loopback, RFC1918, link-local, metadata, CGNAT,
   Docker bridges, VPS public IPs, and internal DNS; allow required providers.

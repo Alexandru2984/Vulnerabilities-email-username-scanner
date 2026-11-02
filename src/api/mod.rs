@@ -154,6 +154,10 @@ struct CapabilitiesResponse {
     scope_mode: &'static str,
     scope_enforced: bool,
     supported_target_types: [&'static str; 4],
+    scan_timeout_seconds: u64,
+    max_findings_per_scan: usize,
+    max_username_sites: usize,
+    max_username_requests_per_scan: usize,
 }
 
 #[derive(Serialize)]
@@ -166,6 +170,7 @@ struct MetricsResponse {
     scan_scope_denials_total: u64,
     scans_cancelled_total: u64,
     scans_deleted_total: u64,
+    scan_budget_exhaustions_total: u64,
     audit_write_failures_total: u64,
 }
 
@@ -327,10 +332,15 @@ async fn auth_check() -> Json<AuthCheckResponse> {
 }
 
 async fn capabilities(State(state): State<Arc<AppState>>) -> Json<CapabilitiesResponse> {
+    let limits = state.engine.scan_limits();
     Json(CapabilitiesResponse {
         scope_mode: state.scope_mode,
         scope_enforced: state.scope_enforced,
         supported_target_types: ["domain", "email", "ipv4", "username"],
+        scan_timeout_seconds: limits.timeout.as_secs(),
+        max_findings_per_scan: limits.max_findings,
+        max_username_sites: limits.max_username_sites,
+        max_username_requests_per_scan: limits.max_username_sites.saturating_mul(2),
     })
 }
 
@@ -350,6 +360,7 @@ async fn metrics(State(state): State<Arc<AppState>>) -> Json<MetricsResponse> {
             .load(Ordering::Relaxed),
         scans_cancelled_total: state.metrics.scans_cancelled_total.load(Ordering::Relaxed),
         scans_deleted_total: state.metrics.scans_deleted_total.load(Ordering::Relaxed),
+        scan_budget_exhaustions_total: state.engine.budget_exhaustions(),
         audit_write_failures_total: state
             .metrics
             .audit_write_failures_total
@@ -729,7 +740,7 @@ async fn delete_scan(
         WITH deleted AS (
             DELETE FROM scans
             WHERE id = $1
-              AND status IN ('completed', 'failed', 'cancelled')
+              AND status IN ('completed', 'partial', 'failed', 'cancelled')
             RETURNING id
         )
         INSERT INTO audit_events
@@ -1065,6 +1076,132 @@ mod tests {
     use tower::ServiceExt; // for `oneshot`
 
     const TEST_API_KEY: &str = "test-key-0123456789abcdef0123456789";
+
+    #[tokio::test]
+    #[ignore = "requires isolated PostgreSQL via TEST_DATABASE_URL"]
+    async fn postgres_guarded_deletion_is_atomic_and_accepts_partial_scans() {
+        let pool = crate::db::test_pool().await;
+        let id = Uuid::new_v4();
+        let running_id = Uuid::new_v4();
+        for (scan_id, status) in [(id, "partial"), (running_id, "running")] {
+            crate::sqlx::query("INSERT INTO scans (id, target, status) VALUES ($1, 'test', $2)")
+                .bind(scan_id)
+                .bind(status)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        crate::sqlx::query(
+            "INSERT INTO findings (id, scan_id, plugin_name, finding_type, data, severity) \
+             VALUES ($1, $2, 'test', 'test', '{}', 'info')",
+        )
+        .bind(Uuid::new_v4())
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let app = build_router(
+            pool.clone(),
+            TEST_API_KEY.to_string(),
+            ScanScope::unrestricted(),
+            "test-key".to_string(),
+        );
+        for (key, confirmation, expected) in [
+            ("", id.to_string(), StatusCode::UNAUTHORIZED),
+            (TEST_API_KEY, "wrong".to_string(), StatusCode::BAD_REQUEST),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("DELETE")
+                        .uri(format!("/api/scans/{id}"))
+                        .header("x-api-key", key)
+                        .header(DELETE_CONFIRMATION_HEADER, confirmation)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected);
+        }
+
+        // A deliberately invalid actor label violates the audit table's length
+        // constraint. The scan and findings must survive that failed insert.
+        let invalid_audit_app = build_router(
+            pool.clone(),
+            TEST_API_KEY.to_string(),
+            ScanScope::unrestricted(),
+            "x".repeat(65),
+        );
+        let response = invalid_audit_app
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/api/scans/{id}"))
+                    .header("x-api-key", TEST_API_KEY)
+                    .header(DELETE_CONFIRMATION_HEADER, id.to_string())
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let surviving_findings =
+            crate::sqlx::query_scalar::<_, i64>("SELECT count(*) FROM findings WHERE scan_id = $1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(surviving_findings, 1);
+
+        for (scan_id, expected) in [(running_id, StatusCode::CONFLICT), (id, StatusCode::OK)] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("DELETE")
+                        .uri(format!("/api/scans/{scan_id}"))
+                        .header("x-api-key", TEST_API_KEY)
+                        .header(DELETE_CONFIRMATION_HEADER, scan_id.to_string())
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected);
+        }
+        let remaining =
+            crate::sqlx::query_scalar::<_, i64>("SELECT count(*) FROM scans WHERE id = $1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(remaining, 0);
+        let remaining_findings =
+            crate::sqlx::query_scalar::<_, i64>("SELECT count(*) FROM findings WHERE scan_id = $1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(remaining_findings, 0);
+        let audit_count = crate::sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM audit_events \
+             WHERE scan_id = $1 AND event_type = 'scan.delete' AND outcome = 'accepted'",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(audit_count, 1);
+        crate::sqlx::query("DELETE FROM scans WHERE id = $1")
+            .bind(running_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+    }
 
     fn test_app() -> Router {
         let pool = PgPoolOptions::new()

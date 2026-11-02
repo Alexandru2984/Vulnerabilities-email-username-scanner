@@ -8,6 +8,7 @@ A modular and extensible reconnaissance system built in **Rust**. It asynchronou
 - **REST API:** Axum-powered endpoints to start scans and view results.
 - **Dashboard:** Clean, vanilla JavaScript dark-mode frontend with API key authentication.
 - **Scan Lifecycle:** Cursor-paginated history, finding counts, reopenable results, and real worker cancellation.
+- **Resource Budgets:** Startup-validated duration, finding, concurrency, response-size, port, and username-provider caps; finding-budget overruns visibly mark scans partial.
 - **Recon Plugins:** Gathers DNS, subdomain, HTTP, security header, robots.txt, tech stack, port, breach, and username footprint findings.
 - **Hardened Security:** SSRF protection with post-DNS IP validation, API key auth, input validation, body size limits, scan/request timeouts, per-client scan rate limiting, error sanitization, and graceful shutdown.
 
@@ -51,6 +52,9 @@ openssl rand -hex 32
 Also set distinct strong values for the bootstrap-admin `POSTGRES_PASSWORD` and the
 least-privilege application `APP_DB_PASSWORD` when using Docker Compose. `MAX_CONCURRENT_SCANS`
 defaults to `3`, must be between `1` and `64`, and prevents unbounded background scan workers.
+`SCAN_TIMEOUT_SECS` (default `300`), `MAX_FINDINGS_PER_SCAN` (default `2500`), and
+`MAX_USERNAME_SITES` (default `150`, at most two requests per provider) impose hard
+per-scan work limits. Invalid or out-of-range values prevent startup.
 Database pool settings are configurable with `DB_MAX_CONNECTIONS`, `DB_MIN_CONNECTIONS`,
 `DB_ACQUIRE_TIMEOUT_SECS`, and `DB_IDLE_TIMEOUT_SECS`; keep the defaults unless the VPS or
 PostgreSQL capacity changes. `SCAN_RETENTION_DAYS` (default `90`, range `0`-`3650`, `0`
@@ -127,6 +131,7 @@ Local checks mirror CI:
 
 ```bash
 make check
+make test-postgres
 docker compose --env-file .env.example config
 ```
 
@@ -134,6 +139,13 @@ CI additionally pins every third-party action to a commit SHA, scans repository
 secrets/misconfiguration and HIGH/CRITICAL runtime-image vulnerabilities with
 Trivy, and publishes a CycloneDX SBOM artifact. A weekly scheduled run catches
 advisories that appear without a source change.
+
+`make test-postgres` starts a disposable, resource-limited PostgreSQL container
+with an in-memory data directory. Synthetic plugins verify exact finding caps,
+task cancellation, partial-result status, guarded deletion, and rollback when
+the audit insert fails. CI runs the same tests against a dedicated test database.
+Tests require `TEST_DATABASE_URL` to name local `recon_budget_test` and never
+fall back to the production `DATABASE_URL`.
 
 The production stage uses a pinned distroless non-root image. Its healthcheck is
 implemented by the application binary, so the runtime contains no shell, package
