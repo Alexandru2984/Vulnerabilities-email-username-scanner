@@ -1,11 +1,11 @@
 use crate::models::Finding;
 use crate::plugins::{TargetType, get_all_plugins};
+use crate::sqlx::PgPool;
 use chrono::Utc;
 use futures::StreamExt;
 use regex::Regex;
 use reqwest::{Client, redirect::Policy};
 use serde::de::DeserializeOwned;
-use sqlx::PgPool;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -13,6 +13,34 @@ use tokio::sync::{Semaphore, mpsc};
 use tokio::task::JoinSet;
 use tracing::{error, info, instrument, warn};
 use uuid::Uuid;
+
+#[derive(Debug)]
+pub enum StartScanError {
+    InvalidTarget(String),
+    Capacity,
+    Internal(anyhow::Error),
+}
+
+impl std::fmt::Display for StartScanError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidTarget(message) => formatter.write_str(message),
+            Self::Capacity => {
+                formatter.write_str("Too many scans are already running. Try again later.")
+            }
+            Self::Internal(_) => formatter.write_str("Internal scan startup failure."),
+        }
+    }
+}
+
+impl std::error::Error for StartScanError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Internal(source) => Some(source.as_ref()),
+            _ => None,
+        }
+    }
+}
 
 /// Maximum response body size plugins are allowed to read (5 MB)
 pub const MAX_BODY_SIZE: usize = 5 * 1024 * 1024;
@@ -48,23 +76,27 @@ impl Engine {
     }
 
     #[instrument(skip_all)]
-    pub async fn start_scan(&self, target: String) -> anyhow::Result<Uuid> {
+    pub async fn start_scan(&self, target: String) -> Result<Uuid, StartScanError> {
         // Step 1: Validate input format
         let target = target.trim().to_string();
-        validate_target(&target)?;
+        validate_target(&target)
+            .map_err(|error| StartScanError::InvalidTarget(error.to_string()))?;
 
-        let permit =
-            self.scan_slots.clone().try_acquire_owned().map_err(|_| {
-                anyhow::anyhow!("Too many scans are already running. Try again later.")
-            })?;
+        let permit = self
+            .scan_slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| StartScanError::Capacity)?;
 
         // Step 2: SSRF protection — resolve DNS and validate the resolved IP
-        let resolved_ip = is_safe_target(&target).await?;
+        let resolved_ip = is_safe_target(&target)
+            .await
+            .map_err(|error| StartScanError::InvalidTarget(error.to_string()))?;
 
         let scan_id = Uuid::new_v4();
 
         // Step 3: Create Scan record
-        sqlx::query(
+        crate::sqlx::query(
             r#"
             INSERT INTO scans (id, target, status, created_at)
             VALUES ($1, $2, $3, $4)
@@ -75,7 +107,8 @@ impl Engine {
         .bind("running")
         .bind(Utc::now())
         .execute(&self.pool)
-        .await?;
+        .await
+        .map_err(|error| StartScanError::Internal(error.into()))?;
 
         info!(scan_id = %scan_id, "Started scan");
 
@@ -95,7 +128,7 @@ impl Engine {
                 }
                 Err(_elapsed) => {
                     warn!(scan_id = %scan_id, "Scan timed out after {:?}", SCAN_TIMEOUT);
-                    let res = sqlx::query(
+                    let res = crate::sqlx::query(
                         r#"
                         UPDATE scans
                         SET status = 'failed', completed_at = $1
@@ -159,7 +192,7 @@ impl Engine {
 
         // Process findings
         while let Some(finding) = rx.recv().await {
-            let res = sqlx::query(
+            let res = crate::sqlx::query(
                 r#"
                 INSERT INTO findings (id, scan_id, plugin_name, finding_type, data, severity, created_at)
                 VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -189,7 +222,7 @@ impl Engine {
         }
 
         // Update scan status to completed
-        let res = sqlx::query(
+        let res = crate::sqlx::query(
             r#"
             UPDATE scans
             SET status = 'completed', completed_at = $1
@@ -215,7 +248,7 @@ impl Engine {
 /// flight would otherwise leave its row stuck at `running` forever. Run this once
 /// at startup, after migrations, to reconcile those orphaned rows.
 pub async fn reconcile_interrupted_scans(pool: &PgPool) -> anyhow::Result<u64> {
-    let result = sqlx::query(
+    let result = crate::sqlx::query(
         r#"
         UPDATE scans
         SET status = 'failed', completed_at = $1
@@ -233,7 +266,7 @@ pub async fn reconcile_interrupted_scans(pool: &PgPool) -> anyhow::Result<u64> {
 /// retention window. Returns the number of scans removed.
 pub async fn purge_expired_scans(pool: &PgPool, retention_days: u64) -> anyhow::Result<u64> {
     let cutoff = Utc::now() - chrono::Duration::days(retention_days as i64);
-    let result = sqlx::query("DELETE FROM scans WHERE created_at < $1")
+    let result = crate::sqlx::query("DELETE FROM scans WHERE created_at < $1")
         .bind(cutoff)
         .execute(pool)
         .await?;

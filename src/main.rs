@@ -4,6 +4,7 @@ mod db;
 mod models;
 mod plugins;
 mod reports;
+mod sqlx;
 
 use anyhow::Context;
 use tracing::info;

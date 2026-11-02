@@ -1,7 +1,8 @@
 mod rate_limit;
 
-use crate::core::Engine;
+use crate::core::{Engine, StartScanError};
 use crate::models::{Finding, Scan};
+use crate::sqlx::PgPool;
 use axum::{
     Json, Router,
     extract::{Path, Request, State},
@@ -18,7 +19,6 @@ use axum::{
 };
 use rate_limit::RateLimiter;
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -338,7 +338,7 @@ async fn health_check() -> Json<HealthResponse> {
 async fn readiness_check(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<ReadyResponse>, (StatusCode, Json<ErrorResponse>)> {
-    sqlx::query_scalar::<_, i32>("SELECT 1")
+    crate::sqlx::query_scalar::<_, i32>("SELECT 1")
         .fetch_one(&state.pool)
         .await
         .map_err(|e| {
@@ -376,38 +376,31 @@ async fn start_scan(
             scan_id,
             message: "Scan started successfully.".to_string(),
         })),
-        Err(e) => {
-            let msg = e.to_string();
-            match public_start_scan_error_status(&msg) {
-                Some(status) => Err((status, Json(ErrorResponse { error: msg }))),
-                None => {
-                    // Log the real error, return generic message to client
-                    error!("Internal error starting scan: {}", e);
-                    Err((
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        Json(ErrorResponse {
-                            error: "An internal error occurred. Please try again later."
-                                .to_string(),
-                        }),
-                    ))
-                }
-            }
-        }
+        Err(error) => Err(map_start_scan_error(error)),
     }
 }
 
-fn public_start_scan_error_status(message: &str) -> Option<StatusCode> {
-    if message.contains("Too many scans") {
-        Some(StatusCode::TOO_MANY_REQUESTS)
-    } else if message.contains("Target")
-        || message.contains("Invalid")
-        || message.contains("blocked")
-        || message.contains("not allowed")
-        || message.contains("DNS resolution")
-    {
-        Some(StatusCode::BAD_REQUEST)
-    } else {
-        None
+fn map_start_scan_error(error: StartScanError) -> (StatusCode, Json<ErrorResponse>) {
+    match error {
+        StartScanError::InvalidTarget(message) => (
+            StatusCode::BAD_REQUEST,
+            Json(ErrorResponse { error: message }),
+        ),
+        StartScanError::Capacity => (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(ErrorResponse {
+                error: StartScanError::Capacity.to_string(),
+            }),
+        ),
+        StartScanError::Internal(source) => {
+            error!(error = ?source, "Internal error starting scan");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorResponse {
+                    error: "An internal error occurred. Please try again later.".to_string(),
+                }),
+            )
+        }
     }
 }
 
@@ -416,7 +409,7 @@ async fn get_scan_status(
     State(state): State<Arc<AppState>>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Scan>, (StatusCode, Json<ErrorResponse>)> {
-    let scan = sqlx::query_as::<_, Scan>(
+    let scan = crate::sqlx::query_as::<_, Scan>(
         r#"
         SELECT id, target, status, created_at, completed_at
         FROM scans
@@ -452,7 +445,7 @@ async fn get_scan_results(
     State(state): State<Arc<AppState>>,
     Path(id): Path<Uuid>,
 ) -> Result<Response, (StatusCode, Json<ErrorResponse>)> {
-    let mut findings = sqlx::query_as::<_, Finding>(
+    let mut findings = crate::sqlx::query_as::<_, Finding>(
         r#"
         SELECT id, scan_id, plugin_name, finding_type, data, severity, created_at
         FROM findings
@@ -500,16 +493,22 @@ mod tests {
     }
 
     #[test]
-    fn start_scan_capacity_errors_are_public_429() {
-        assert_eq!(
-            public_start_scan_error_status("Too many scans are already running. Try again later."),
-            Some(StatusCode::TOO_MANY_REQUESTS)
+    fn start_scan_errors_are_mapped_by_type() {
+        let (capacity_status, Json(capacity_body)) = map_start_scan_error(StartScanError::Capacity);
+        assert_eq!(capacity_status, StatusCode::TOO_MANY_REQUESTS);
+        assert!(capacity_body.error.contains("Too many scans"));
+
+        let (invalid_status, Json(invalid_body)) = map_start_scan_error(
+            StartScanError::InvalidTarget("Target is outside scope.".to_string()),
         );
-        assert_eq!(
-            public_start_scan_error_status("Target resolves to a private/reserved IP address."),
-            Some(StatusCode::BAD_REQUEST)
+        assert_eq!(invalid_status, StatusCode::BAD_REQUEST);
+        assert_eq!(invalid_body.error, "Target is outside scope.");
+
+        let (internal_status, Json(internal_body)) = map_start_scan_error(
+            StartScanError::Internal(anyhow::anyhow!("database secret detail")),
         );
-        assert_eq!(public_start_scan_error_status("database exploded"), None);
+        assert_eq!(internal_status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(!internal_body.error.contains("database secret detail"));
     }
 
     #[test]
@@ -522,8 +521,8 @@ mod tests {
     // only routes that do not touch the database are exercised (auth gating,
     // health, security headers) — enough to keep the middleware wiring honest
     // without requiring a database in CI.
+    use crate::sqlx::postgres::PgPoolOptions;
     use axum::body::Body;
-    use sqlx::postgres::PgPoolOptions;
     use tower::ServiceExt; // for `oneshot`
 
     const TEST_API_KEY: &str = "test-key-0123456789abcdef0123456789";

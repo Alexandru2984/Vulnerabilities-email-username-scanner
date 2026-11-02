@@ -1,7 +1,9 @@
+use crate::sqlx::PgPool;
+use crate::sqlx::migrate::Migrator;
+use crate::sqlx::postgres::PgPoolOptions;
 use anyhow::Context;
-use sqlx::PgPool;
-use sqlx::postgres::PgPoolOptions;
 use std::env;
+use std::path::Path;
 use std::time::Duration;
 
 const DEFAULT_DB_MAX_CONNECTIONS: u32 = 10;
@@ -34,8 +36,12 @@ pub async fn init_db() -> anyhow::Result<PgPool> {
         .connect(&database_url)
         .await?;
 
-    // Run migrations
-    sqlx::migrate!("./migrations").run(&pool).await?;
+    // Runtime loading avoids pulling every SQLx backend into the macro
+    // dependency graph. The container and local runbook both ship migrations.
+    Migrator::new(Path::new("./migrations"))
+        .await?
+        .run(&pool)
+        .await?;
 
     Ok(pool)
 }
