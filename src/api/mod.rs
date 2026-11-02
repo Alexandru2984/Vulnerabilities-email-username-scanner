@@ -52,6 +52,7 @@ const MAX_SCAN_CURSOR_LENGTH: usize = 128;
 const DEFAULT_AUDIT_LIMIT: u32 = 50;
 const MAX_AUDIT_LIMIT: u32 = 100;
 const REQUEST_ID_HEADER: &str = "x-request-id";
+const DELETE_CONFIRMATION_HEADER: &str = "x-confirm-scan-delete";
 
 struct AppState {
     engine: Arc<Engine>,
@@ -72,6 +73,7 @@ struct OperationalMetrics {
     scans_started_total: AtomicU64,
     scan_scope_denials_total: AtomicU64,
     scans_cancelled_total: AtomicU64,
+    scans_deleted_total: AtomicU64,
     audit_write_failures_total: AtomicU64,
 }
 
@@ -84,6 +86,7 @@ impl OperationalMetrics {
             scans_started_total: AtomicU64::new(0),
             scan_scope_denials_total: AtomicU64::new(0),
             scans_cancelled_total: AtomicU64::new(0),
+            scans_deleted_total: AtomicU64::new(0),
             audit_write_failures_total: AtomicU64::new(0),
         }
     }
@@ -117,6 +120,11 @@ struct ScanHistoryResponse {
 
 #[derive(Serialize)]
 struct CancelScanResponse {
+    status: &'static str,
+}
+
+#[derive(Serialize)]
+struct DeleteScanResponse {
     status: &'static str,
 }
 
@@ -157,6 +165,7 @@ struct MetricsResponse {
     scans_started_total: u64,
     scan_scope_denials_total: u64,
     scans_cancelled_total: u64,
+    scans_deleted_total: u64,
     audit_write_failures_total: u64,
 }
 
@@ -213,7 +222,7 @@ fn build_router(pool: PgPool, api_key: String, scan_scope: ScanScope, actor_id: 
         .route("/audit-events", get(list_audit_events))
         .merge(scan_route)
         .route("/scans", get(list_scans))
-        .route("/scans/{id}", get(get_scan_status))
+        .route("/scans/{id}", get(get_scan_status).delete(delete_scan))
         .route("/scans/{id}/cancel", post(cancel_scan))
         .route("/scans/{id}/results", get(get_scan_results))
         .layer(middleware::from_fn_with_state(
@@ -340,6 +349,7 @@ async fn metrics(State(state): State<Arc<AppState>>) -> Json<MetricsResponse> {
             .scan_scope_denials_total
             .load(Ordering::Relaxed),
         scans_cancelled_total: state.metrics.scans_cancelled_total.load(Ordering::Relaxed),
+        scans_deleted_total: state.metrics.scans_deleted_total.load(Ordering::Relaxed),
         audit_write_failures_total: state
             .metrics
             .audit_write_failures_total
@@ -699,6 +709,106 @@ async fn cancel_scan(
     }))
 }
 
+async fn delete_scan(
+    State(state): State<Arc<AppState>>,
+    Extension(request_id): Extension<RequestId>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Json<DeleteScanResponse>, (StatusCode, Json<ErrorResponse>)> {
+    if !delete_confirmation_matches(&headers, id) {
+        record_audit_event(&state, "scan.delete", "denied", Some(id), &request_id).await;
+        return Err(bad_request(format!(
+            "Set {DELETE_CONFIRMATION_HEADER} to the scan UUID to confirm permanent deletion."
+        )));
+    }
+
+    // The delete and its durable audit record are one PostgreSQL statement. If
+    // the audit insert fails, PostgreSQL rolls back the delete as well.
+    let deleted_id = crate::sqlx::query_scalar::<_, Uuid>(
+        r#"
+        WITH deleted AS (
+            DELETE FROM scans
+            WHERE id = $1
+              AND status IN ('completed', 'failed', 'cancelled')
+            RETURNING id
+        )
+        INSERT INTO audit_events
+            (id, event_type, outcome, scan_id, actor_id, request_id, occurred_at)
+        SELECT $2, 'scan.delete', 'accepted', id, $3, $4, $5
+        FROM deleted
+        RETURNING scan_id
+        "#,
+    )
+    .bind(id)
+    .bind(Uuid::new_v4())
+    .bind(&state.actor_id)
+    .bind(&request_id.0)
+    .bind(Utc::now())
+    .fetch_optional(&state.pool)
+    .await;
+
+    match deleted_id {
+        Ok(Some(_)) => {
+            state
+                .metrics
+                .scans_deleted_total
+                .fetch_add(1, Ordering::Relaxed);
+            Ok(Json(DeleteScanResponse { status: "deleted" }))
+        }
+        Ok(None) => {
+            let status = match crate::sqlx::query_scalar::<_, String>(
+                "SELECT status FROM scans WHERE id = $1",
+            )
+            .bind(id)
+            .fetch_optional(&state.pool)
+            .await
+            {
+                Ok(status) => status,
+                Err(source) => {
+                    error!(error = ?source, scan_id = %id, "Database error checking scan deletion state");
+                    record_audit_event(&state, "scan.delete", "error", Some(id), &request_id).await;
+                    return Err(internal_error());
+                }
+            };
+
+            record_audit_event(&state, "scan.delete", "denied", Some(id), &request_id).await;
+            match status.as_deref() {
+                Some("running") => Err((
+                    StatusCode::CONFLICT,
+                    Json(ErrorResponse {
+                        error: "Cancel the running scan before deleting it.".to_string(),
+                    }),
+                )),
+                Some(_) => Err((
+                    StatusCode::CONFLICT,
+                    Json(ErrorResponse {
+                        error: "Scan state changed; retry the deletion.".to_string(),
+                    }),
+                )),
+                None => Err((
+                    StatusCode::NOT_FOUND,
+                    Json(ErrorResponse {
+                        error: "Scan not found.".to_string(),
+                    }),
+                )),
+            }
+        }
+        Err(source) => {
+            error!(error = ?source, scan_id = %id, "Atomic scan deletion failed");
+            record_audit_event(&state, "scan.delete", "error", Some(id), &request_id).await;
+            Err(internal_error())
+        }
+    }
+}
+
+fn delete_confirmation_matches(headers: &HeaderMap, id: Uuid) -> bool {
+    let expected = id.to_string();
+    headers
+        .get(DELETE_CONFIRMATION_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value == expected)
+}
+
 async fn list_audit_events(
     State(state): State<Arc<AppState>>,
     Query(query): Query<AuditEventsQuery>,
@@ -910,6 +1020,25 @@ mod tests {
     #[test]
     fn result_limit_fetches_one_extra_row_for_truncation_detection() {
         assert_eq!(MAX_RESULTS_PER_RESPONSE + 1, 1_001);
+    }
+
+    #[test]
+    fn scan_deletion_requires_the_exact_uuid_confirmation() {
+        let id = Uuid::parse_str("8f45daf3-03a4-4ac4-ac4a-a720399df892").unwrap();
+        let mut headers = HeaderMap::new();
+        assert!(!delete_confirmation_matches(&headers, id));
+
+        headers.insert(
+            DELETE_CONFIRMATION_HEADER,
+            HeaderValue::from_static("8f45daf3-03a4-4ac4-ac4a-a720399df891"),
+        );
+        assert!(!delete_confirmation_matches(&headers, id));
+
+        headers.insert(
+            DELETE_CONFIRMATION_HEADER,
+            HeaderValue::from_static("8f45daf3-03a4-4ac4-ac4a-a720399df892"),
+        );
+        assert!(delete_confirmation_matches(&headers, id));
     }
 
     #[test]

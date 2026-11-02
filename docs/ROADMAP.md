@@ -38,15 +38,16 @@ change. Production deployment is a separate, explicitly verified step.
 - Add per-user/org/IP quotas and queue fairness; return `Retry-After`.
 - Encrypt sensitive columns/exports; hash normalized emails when raw value is not
   required; separate short security-log retention from scan retention.
-- Implement export/delete/retention workflows and data-subject request support.
+- Extend the shipped guarded per-scan deletion and scheduled retention with
+  export workflows, legal hold, and data-subject request support.
 - Publish privacy notice, acceptable-use policy, vendor/subprocessor list, and
   retention schedule; complete DPIA/legitimate-interest review where applicable.
 - Replace string-matched errors with typed internal/public error enums.
 
 ## P2 — Core product features
 
-- Extend the shipped cursor-paginated scan history/reopen/cancel workflow with
-  search, tags, notes, ownership, and guarded deletion.
+- Extend the shipped cursor-paginated scan history/reopen/cancel/guarded-delete
+  workflow with search, tags, notes, and ownership.
 - Real progress by plugin, elapsed time, ETA range, cancel/retry, and partial
   failure state instead of the current synthetic progress animation.
 - Plugin selection and policy profiles; per-plugin timeouts and budgets.

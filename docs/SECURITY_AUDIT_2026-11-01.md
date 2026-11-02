@@ -65,7 +65,7 @@ automatic alerting are still open; the RED verdict therefore remains.
 | SEC-015 | Medium | HTTPS target requests connected to an IP URL and only changed `Host`, breaking TLS SNI. | Fixed and deployed with hostname URLs plus IP-pinned resolution |
 | SEC-016 | Medium | Certificate Transparency filtering accepted suffix collisions and had no result cap. | Fixed and deployed with label-boundary matching and caps |
 | SEC-017 | Low | Public health/readiness disclosed the package version and DB readiness. | Fixed and deployed: version removed and public readiness returns 404 |
-| SEC-018 | Medium | Retention could be disabled indefinitely; there was no separate security-log retention. | Partially fixed: scan retention defaults to 90 days and audit retention is separately bounded/non-disableable; per-record deletion/legal hold remain open |
+| SEC-018 | Medium | Retention could be disabled indefinitely; there was no separate security-log retention. | Partially fixed: scan retention defaults to 90 days, audit retention is separately bounded/non-disableable, and terminal scans have guarded atomic deletion; legal hold remains open |
 | SEC-019 | Medium | No documented encryption-at-rest or field-level protection exists for sensitive scan data. | Backups are encrypted; database/field-level protection remains open |
 | SEC-020 | Medium | Username enumeration contacts hundreds of platforms, which creates privacy, abuse, rate-limit, ToS, and vendor/supply-chain exposure. | Fan-out reduced/bounded; policy remains open |
 | SEC-021 | Low | Error classification used string matching. | Fixed with typed internal/public startup and scope errors |

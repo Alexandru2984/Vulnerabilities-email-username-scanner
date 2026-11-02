@@ -105,6 +105,7 @@ Enter your API key, then input a target (e.g., `example.com`) and start scanning
 - **Input Validation:** Regex allowlists per target type, schema/path traversal blocking.
 - **Target Authorization:** Fail-closed scan scope allowlist, evaluated before DNS, database, or worker activity.
 - **Auditability:** Correlated request IDs, credential-labelled audit events without targets/IPs, bounded audit retention, and protected runtime counters.
+- **Data lifecycle:** Terminal scans can be permanently deleted with UUID-bound confirmation; findings cascade and deletion is atomic with its audit event.
 - **DoS Prevention:** Concurrency limits, per-client rate limiting on scan creation, body size limits, bounded DNS resolution, request timeouts (30s), and scan timeouts (5 min).
 - **Production Guardrails:** Bounded background scan workers, readiness checks, DB constraints, and security headers.
 - **Error Sanitization:** Generic messages to clients, detailed errors only in server logs.
@@ -158,6 +159,7 @@ CARGO_TARGET_DIR=/tmp/recon-cargo-target cargo test --locked
 | `POST` | `/api/scan` | Yes | Start a new scan |
 | `GET` | `/api/scans` | Yes | List scan history with cursor pagination (maximum 50 rows) |
 | `GET` | `/api/scans/{id}` | Yes | Get scan status |
+| `DELETE` | `/api/scans/{id}` | Yes | Permanently delete a terminal scan; requires `X-Confirm-Scan-Delete: {id}` |
 | `POST` | `/api/scans/{id}/cancel` | Yes | Cancel a running scan and its plugin workers |
 | `GET` | `/api/scans/{id}/results` | Yes | Get latest scan findings, capped at 1000 rows |
 

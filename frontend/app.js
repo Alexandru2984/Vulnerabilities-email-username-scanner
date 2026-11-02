@@ -15,6 +15,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const scopeStatus   = $('scope-status');
     const scanBtn       = $('scan-btn');
     const cancelScanBtn = $('cancel-scan-btn');
+    const deleteScanBtn = $('delete-scan-btn');
     const historyList   = $('history-list');
     const historyMessage = $('history-message');
     const historyRefresh = $('history-refresh');
@@ -102,6 +103,7 @@ document.addEventListener('DOMContentLoaded', () => {
         historyCursor = null;
         historyList.replaceChildren();
         cancelScanBtn.classList.add('hidden');
+        deleteScanBtn.classList.add('hidden');
         authSection.classList.remove('hidden');
         scanSection.classList.add('hidden');
         apiKeyInput.value = '';
@@ -170,6 +172,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         stopPolling();
+        currentScanId = null;
         targetInput.removeAttribute('aria-invalid');
         targetError.classList.add('hidden');
 
@@ -182,6 +185,7 @@ document.addEventListener('DOMContentLoaded', () => {
         resultsEmpty.classList.add('hidden');
         resultsNote.classList.add('hidden');
         resultsContainer.classList.add('hidden');
+        deleteScanBtn.classList.add('hidden');
         statusContainer.classList.remove('hidden');
         statusText.textContent = 'Initializing...';
         statusBadge.querySelector('.pulse-dot').className = 'pulse-dot';
@@ -238,6 +242,16 @@ document.addEventListener('DOMContentLoaded', () => {
                 shouldContinue = false;
                 return location.reload();
             }
+            if (sRes.status === 404) {
+                shouldContinue = false;
+                stopPolling();
+                cancelScanBtn.classList.add('hidden');
+                deleteScanBtn.classList.add('hidden');
+                statusText.textContent = 'not found';
+                progressBar.setAttribute('aria-valuetext', 'Scan no longer exists');
+                void loadHistory(true);
+                return;
+            }
             if (!sRes.ok) return;
             const sData = await sRes.json();
             const status = (sData.status || '').toLowerCase();
@@ -245,6 +259,7 @@ document.addEventListener('DOMContentLoaded', () => {
             progressBar.setAttribute('aria-valuetext', `Scan status: ${status || 'unknown'}`);
 
             cancelScanBtn.classList.toggle('hidden', status !== 'running');
+            deleteScanBtn.classList.toggle('hidden', !['completed', 'failed', 'cancelled'].includes(status));
 
             if (['completed', 'failed', 'cancelled'].includes(status)) {
                 shouldContinue = false;
@@ -300,6 +315,7 @@ document.addEventListener('DOMContentLoaded', () => {
             progressBar.setAttribute('aria-valuetext', 'Scan status: cancelled');
             statusBadge.querySelector('.pulse-dot').className = 'pulse-dot cancelled';
             cancelScanBtn.classList.add('hidden');
+            deleteScanBtn.classList.remove('hidden');
             resetScanBtn();
             void loadHistory(true);
             schedulePoll(0);
@@ -308,6 +324,52 @@ document.addEventListener('DOMContentLoaded', () => {
         } finally {
             cancelScanBtn.disabled = false;
             cancelScanBtn.textContent = 'Cancel scan';
+        }
+    });
+
+    deleteScanBtn.addEventListener('click', async () => {
+        if (!currentScanId || deleteScanBtn.disabled) return;
+        const scanId = currentScanId;
+        const confirmed = window.confirm(
+            'Permanently delete this scan and all of its findings? This action cannot be undone.'
+        );
+        if (!confirmed) return;
+
+        deleteScanBtn.disabled = true;
+        deleteScanBtn.textContent = 'Deleting…';
+        try {
+            const res = await fetch(`/api/scans/${scanId}`, {
+                method: 'DELETE',
+                headers: {
+                    'X-API-Key': sessionStorage.getItem('api_key') || '',
+                    'X-Confirm-Scan-Delete': scanId
+                }
+            });
+            if (res.status === 401) return location.reload();
+            if (!res.ok) {
+                const body = await res.json().catch(() => ({ error: 'Deletion failed.' }));
+                throw new Error(body.error || 'Deletion failed.');
+            }
+
+            if (currentScanId === scanId) {
+                stopPolling();
+                currentScanId = null;
+                allFindings = [];
+                statusContainer.classList.add('hidden');
+                resultsContainer.classList.add('hidden');
+                resultsGrid.replaceChildren();
+                cancelScanBtn.classList.add('hidden');
+                deleteScanBtn.classList.add('hidden');
+                scanTargetDisplay.textContent = '';
+            }
+            await loadHistory(true);
+            historyMessage.textContent = 'Scan data permanently deleted.';
+            historyMessage.classList.remove('hidden');
+        } catch (error) {
+            statusText.textContent = error.message;
+        } finally {
+            deleteScanBtn.disabled = false;
+            deleteScanBtn.textContent = 'Delete scan data';
         }
     });
 
@@ -400,6 +462,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 : 'progress-fill stopped';
         progressBar.setAttribute('aria-valuetext', `Scan status: ${status || 'loading'}`);
         cancelScanBtn.classList.toggle('hidden', status !== 'running');
+        deleteScanBtn.classList.toggle('hidden', !['completed', 'failed', 'cancelled'].includes(status));
         resetScanBtn();
         schedulePoll(0);
         statusContainer.scrollIntoView({ behavior: 'smooth', block: 'start' });

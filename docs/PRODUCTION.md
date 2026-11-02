@@ -147,3 +147,12 @@ Result retrieval:
 
 - `/api/scans/{id}/results` returns the latest 1000 findings and sets
   `x-results-truncated: true` when more rows exist.
+
+Data deletion:
+
+- `DELETE /api/scans/{id}` only deletes terminal scans and requires the exact
+  scan UUID in `X-Confirm-Scan-Delete`. Findings are removed by the database
+  cascade, while the deletion and its target-free audit record commit atomically.
+- Running scans must be cancelled before deletion. Deletion is permanent; use
+  the encrypted backup/restore process for disaster recovery, not as an
+  end-user undo mechanism.
