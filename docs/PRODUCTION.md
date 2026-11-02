@@ -93,8 +93,46 @@ Useful commands:
 ```bash
 docker compose logs -f app
 docker compose logs -f postgres
-docker compose exec postgres pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB" > backup.sql
 ```
+
+### Encrypted backups
+
+Create an age identity outside the repository, keep it mode `0600`, and retain
+an offline copy. The public recipient can remain alongside it:
+
+```bash
+install -d -m 0700 /home/micu/.config/recon-scanner
+age-keygen -o /home/micu/.config/recon-scanner/backup-age-identity.txt
+age-keygen -y /home/micu/.config/recon-scanner/backup-age-identity.txt \
+  > /home/micu/.config/recon-scanner/backup-age-recipient.txt
+chmod 0600 /home/micu/.config/recon-scanner/backup-age-identity.txt
+```
+
+Run and restore-test a backup:
+
+```bash
+./scripts/backup-db.sh
+./scripts/verify-backup-restore.sh
+```
+
+The backup is streamed through age encryption before it reaches disk, verified
+with `pg_restore --list`, checksummed, and retained for 30 days by default. The
+restore drill creates an isolated temporary database, restores and checks it,
+then removes that database.
+
+Install the daily timer only after the commands above pass and the private key
+has an offline copy:
+
+```bash
+sudo install -m 0644 deploy/systemd/recon-backup.service /etc/systemd/system/
+sudo install -m 0644 deploy/systemd/recon-backup.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now recon-backup.timer
+```
+
+Local encrypted backups are not sufficient disaster recovery. Synchronize the
+`.dump.age` and `.sha256` files to a separately credentialed off-host location,
+monitor timer failures, and record the tested RPO/RTO.
 
 Health endpoints:
 

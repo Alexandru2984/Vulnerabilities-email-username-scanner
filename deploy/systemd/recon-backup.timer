@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily encrypted PostgreSQL backup for Autorecon
+
+[Timer]
+OnCalendar=*-*-* 03:20:00 Europe/Bucharest
+RandomizedDelaySec=20m
+Persistent=true
+Unit=recon-backup.service
+
+[Install]
+WantedBy=timers.target
