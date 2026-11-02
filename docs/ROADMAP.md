@@ -45,7 +45,8 @@ change. Production deployment is a separate, explicitly verified step.
 
 ## P2 — Core product features
 
-- Scan history with cursor pagination, search, tags, notes, ownership, and delete.
+- Extend the shipped cursor-paginated scan history/reopen/cancel workflow with
+  search, tags, notes, ownership, and guarded deletion.
 - Real progress by plugin, elapsed time, ETA range, cancel/retry, and partial
   failure state instead of the current synthetic progress animation.
 - Plugin selection and policy profiles; per-plugin timeouts and budgets.
@@ -136,4 +137,3 @@ For that public surface:
 
 Never place scan targets, finding pages, API endpoints, auth pages, or UUIDs in
 metadata, analytics payloads, sitemaps, canonical URLs, or public logs.
-

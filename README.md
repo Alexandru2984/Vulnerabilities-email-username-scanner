@@ -7,6 +7,7 @@ A modular and extensible reconnaissance system built in **Rust**. It asynchronou
 - **PostgreSQL Storage:** Reliable data persistence with SQLx.
 - **REST API:** Axum-powered endpoints to start scans and view results.
 - **Dashboard:** Clean, vanilla JavaScript dark-mode frontend with API key authentication.
+- **Scan Lifecycle:** Cursor-paginated history, finding counts, reopenable results, and real worker cancellation.
 - **Recon Plugins:** Gathers DNS, subdomain, HTTP, security header, robots.txt, tech stack, port, breach, and username footprint findings.
 - **Hardened Security:** SSRF protection with post-DNS IP validation, API key auth, input validation, body size limits, scan/request timeouts, per-client scan rate limiting, error sanitization, and graceful shutdown.
 
@@ -143,7 +144,9 @@ CARGO_TARGET_DIR=/tmp/recon-cargo-target cargo test --locked
 | `GET` | `/api/auth/check` | Yes | Validate API key |
 | `GET` | `/api/capabilities` | Yes | Get non-sensitive scope and target-type capabilities |
 | `POST` | `/api/scan` | Yes | Start a new scan |
+| `GET` | `/api/scans` | Yes | List scan history with cursor pagination (maximum 50 rows) |
 | `GET` | `/api/scans/{id}` | Yes | Get scan status |
+| `POST` | `/api/scans/{id}/cancel` | Yes | Cancel a running scan and its plugin workers |
 | `GET` | `/api/scans/{id}/results` | Yes | Get latest scan findings, capped at 1000 rows |
 
 Large result sets are capped to protect the API and dashboard. When the cap is hit,

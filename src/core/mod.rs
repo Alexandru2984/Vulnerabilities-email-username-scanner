@@ -7,11 +7,13 @@ use ipnet::IpNet;
 use regex::Regex;
 use reqwest::{Client, redirect::Policy};
 use serde::de::DeserializeOwned;
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::{Mutex, Semaphore, mpsc};
 use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
 use tracing::{error, info, instrument, warn};
 use uuid::Uuid;
 
@@ -47,6 +49,32 @@ impl std::error::Error for StartScanError {
     }
 }
 
+#[derive(Debug)]
+pub enum CancelScanError {
+    NotFound,
+    NotRunning,
+    Internal(anyhow::Error),
+}
+
+impl std::fmt::Display for CancelScanError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotFound => formatter.write_str("Scan not found."),
+            Self::NotRunning => formatter.write_str("Only running scans can be cancelled."),
+            Self::Internal(_) => formatter.write_str("Internal scan cancellation failure."),
+        }
+    }
+}
+
+impl std::error::Error for CancelScanError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Internal(source) => Some(source.as_ref()),
+            _ => None,
+        }
+    }
+}
+
 /// Maximum response body size plugins are allowed to read (5 MB)
 pub const MAX_BODY_SIZE: usize = 5 * 1024 * 1024;
 
@@ -72,6 +100,7 @@ pub struct Engine {
     pool: PgPool,
     scan_slots: Arc<Semaphore>,
     scan_scope: ScanScope,
+    active_scans: Arc<Mutex<HashMap<Uuid, CancellationToken>>>,
 }
 
 impl Engine {
@@ -83,6 +112,7 @@ impl Engine {
             pool,
             scan_slots: Arc::new(Semaphore::new(max_concurrent_scans)),
             scan_scope,
+            active_scans: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -129,21 +159,56 @@ impl Engine {
 
         info!(scan_id = %scan_id, "Started scan");
 
-        // Step 4: Spawn worker with global timeout
+        // Step 4: Register cancellation before spawning the worker. This avoids
+        // a race where a cancel request arrives before the worker is discoverable.
+        let cancellation = CancellationToken::new();
+        self.active_scans
+            .lock()
+            .await
+            .insert(scan_id, cancellation.clone());
+
+        // Step 5: Spawn worker with global timeout
         let pool_clone = self.pool.clone();
+        let active_scans = self.active_scans.clone();
         tokio::spawn(async move {
             let _permit = permit;
-            let result = tokio::time::timeout(
-                SCAN_TIMEOUT,
-                Self::run_plugins(scan_id, target.clone(), resolved_ip, pool_clone.clone()),
-            )
-            .await;
+            let outcome = tokio::select! {
+                biased;
+                () = cancellation.cancelled() => ScanWorkerOutcome::Cancelled,
+                result = tokio::time::timeout(
+                    SCAN_TIMEOUT,
+                    Self::run_plugins(scan_id, target, resolved_ip, pool_clone.clone()),
+                ) => match result {
+                    Ok(()) => ScanWorkerOutcome::Completed,
+                    Err(_) => ScanWorkerOutcome::TimedOut,
+                },
+            };
 
-            match result {
-                Ok(()) => {
-                    // Plugins finished normally
+            match outcome {
+                ScanWorkerOutcome::Completed => {
+                    let res = crate::sqlx::query(
+                        r#"
+                        UPDATE scans
+                        SET status = 'completed', completed_at = $1
+                        WHERE id = $2 AND status = 'running'
+                        "#,
+                    )
+                    .bind(Utc::now())
+                    .bind(scan_id)
+                    .execute(&pool_clone)
+                    .await;
+
+                    match res {
+                        Ok(result) if result.rows_affected() > 0 => {
+                            info!(scan_id = %scan_id, "Scan completed successfully");
+                        }
+                        Ok(_) => {}
+                        Err(e) => {
+                            error!(scan_id = %scan_id, "Failed to mark scan as completed: {}", e);
+                        }
+                    }
                 }
-                Err(_elapsed) => {
+                ScanWorkerOutcome::TimedOut => {
                     warn!(scan_id = %scan_id, "Scan timed out after {:?}", SCAN_TIMEOUT);
                     let res = crate::sqlx::query(
                         r#"
@@ -161,10 +226,51 @@ impl Engine {
                         error!(scan_id = %scan_id, "Failed to mark timed-out scan as failed: {}", e);
                     }
                 }
+                ScanWorkerOutcome::Cancelled => {
+                    info!(scan_id = %scan_id, "Scan worker cancelled");
+                }
             }
+
+            active_scans.lock().await.remove(&scan_id);
         });
 
         Ok(scan_id)
+    }
+
+    pub async fn cancel_scan(&self, scan_id: Uuid) -> Result<(), CancelScanError> {
+        let result = crate::sqlx::query(
+            r#"
+            UPDATE scans
+            SET status = 'cancelled', completed_at = $1
+            WHERE id = $2 AND status = 'running'
+            "#,
+        )
+        .bind(Utc::now())
+        .bind(scan_id)
+        .execute(&self.pool)
+        .await
+        .map_err(|error| CancelScanError::Internal(error.into()))?;
+
+        if result.rows_affected() == 0 {
+            let status =
+                crate::sqlx::query_scalar::<_, String>("SELECT status FROM scans WHERE id = $1")
+                    .bind(scan_id)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .map_err(|error| CancelScanError::Internal(error.into()))?;
+
+            return match status {
+                Some(_) => Err(CancelScanError::NotRunning),
+                None => Err(CancelScanError::NotFound),
+            };
+        }
+
+        if let Some(cancellation) = self.active_scans.lock().await.remove(&scan_id) {
+            cancellation.cancel();
+        }
+
+        info!(scan_id = %scan_id, "Scan cancellation accepted");
+        Ok(())
     }
 
     async fn run_plugins(scan_id: Uuid, target: String, resolved_ip: Option<IpAddr>, pool: PgPool) {
@@ -237,26 +343,14 @@ impl Engine {
                 error!("Plugin task failed to join: {}", e);
             }
         }
-
-        // Update scan status to completed
-        let res = crate::sqlx::query(
-            r#"
-            UPDATE scans
-            SET status = 'completed', completed_at = $1
-            WHERE id = $2 AND status = 'running'
-            "#,
-        )
-        .bind(Utc::now())
-        .bind(scan_id)
-        .execute(&pool)
-        .await;
-
-        if let Err(e) = res {
-            error!(scan_id = %scan_id, "Failed to mark scan as completed: {}", e);
-        } else {
-            info!(scan_id = %scan_id, "Scan completed successfully");
-        }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScanWorkerOutcome {
+    Completed,
+    TimedOut,
+    Cancelled,
 }
 
 #[derive(Clone, Debug)]

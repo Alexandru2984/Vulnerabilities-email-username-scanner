@@ -14,6 +14,11 @@ document.addEventListener('DOMContentLoaded', () => {
     const targetIcon    = $('target-icon');
     const scopeStatus   = $('scope-status');
     const scanBtn       = $('scan-btn');
+    const cancelScanBtn = $('cancel-scan-btn');
+    const historyList   = $('history-list');
+    const historyMessage = $('history-message');
+    const historyRefresh = $('history-refresh');
+    const historyMore   = $('history-more');
     const statusContainer = $('status-container');
     const statusText    = $('scan-status');
     const statusBadge   = $('status-badge');
@@ -35,6 +40,8 @@ document.addEventListener('DOMContentLoaded', () => {
     let currentScanId = null;
     let pollTimer = null;
     let allFindings = [];
+    let historyCursor = null;
+    let historyLoading = false;
 
     // ─── Check existing session ───
     const storedApiKey = sessionStorage.getItem('api_key');
@@ -92,6 +99,9 @@ document.addEventListener('DOMContentLoaded', () => {
         sessionStorage.removeItem('api_key');
         stopPolling();
         currentScanId = null;
+        historyCursor = null;
+        historyList.replaceChildren();
+        cancelScanBtn.classList.add('hidden');
         authSection.classList.remove('hidden');
         scanSection.classList.add('hidden');
         apiKeyInput.value = '';
@@ -109,6 +119,7 @@ document.addEventListener('DOMContentLoaded', () => {
         authSection.classList.add('hidden');
         scanSection.classList.remove('hidden');
         void loadCapabilities();
+        void loadHistory(true);
         requestAnimationFrame(() => targetInput.focus());
     }
 
@@ -188,12 +199,15 @@ document.addEventListener('DOMContentLoaded', () => {
             }
             const data = await res.json();
             currentScanId = data.scan_id;
+            cancelScanBtn.classList.remove('hidden');
+            void loadHistory(true);
             schedulePoll(0);
         } catch (error) {
             statusText.textContent = error.message;
             statusBadge.querySelector('.pulse-dot').className = 'pulse-dot failed';
             progressFill.className = 'progress-fill';
             progressBar.setAttribute('aria-valuetext', `Scan failed: ${error.message}`);
+            cancelScanBtn.classList.add('hidden');
             resetScanBtn();
         }
     });
@@ -230,12 +244,17 @@ document.addEventListener('DOMContentLoaded', () => {
             statusText.textContent = status;
             progressBar.setAttribute('aria-valuetext', `Scan status: ${status || 'unknown'}`);
 
-            if (status === 'completed' || status === 'failed') {
+            cancelScanBtn.classList.toggle('hidden', status !== 'running');
+
+            if (['completed', 'failed', 'cancelled'].includes(status)) {
                 shouldContinue = false;
                 stopPolling();
-                progressFill.className = 'progress-fill done';
+                progressFill.className = status === 'completed'
+                    ? 'progress-fill done'
+                    : 'progress-fill stopped';
                 statusBadge.querySelector('.pulse-dot').className = `pulse-dot ${status}`;
                 resetScanBtn();
+                void loadHistory(true);
             }
 
             const rRes = await fetch(`/api/scans/${currentScanId}/results`, { headers: { 'X-API-Key': sessionStorage.getItem('api_key') } });
@@ -258,6 +277,132 @@ document.addEventListener('DOMContentLoaded', () => {
         } finally {
             if (shouldContinue && currentScanId) schedulePoll();
         }
+    }
+
+    cancelScanBtn.addEventListener('click', async () => {
+        if (!currentScanId || cancelScanBtn.disabled) return;
+        cancelScanBtn.disabled = true;
+        cancelScanBtn.textContent = 'Cancelling…';
+
+        try {
+            const res = await fetch(`/api/scans/${currentScanId}/cancel`, {
+                method: 'POST',
+                headers: { 'X-API-Key': sessionStorage.getItem('api_key') || '' }
+            });
+            if (res.status === 401) return location.reload();
+            if (!res.ok) {
+                const body = await res.json().catch(() => ({ error: 'Cancellation failed.' }));
+                throw new Error(body.error || 'Cancellation failed.');
+            }
+            stopPolling();
+            statusText.textContent = 'cancelled';
+            progressFill.className = 'progress-fill stopped';
+            progressBar.setAttribute('aria-valuetext', 'Scan status: cancelled');
+            statusBadge.querySelector('.pulse-dot').className = 'pulse-dot cancelled';
+            cancelScanBtn.classList.add('hidden');
+            resetScanBtn();
+            void loadHistory(true);
+            schedulePoll(0);
+        } catch (error) {
+            statusText.textContent = error.message;
+        } finally {
+            cancelScanBtn.disabled = false;
+            cancelScanBtn.textContent = 'Cancel scan';
+        }
+    });
+
+    historyRefresh.addEventListener('click', () => void loadHistory(true));
+    historyMore.addEventListener('click', () => void loadHistory(false));
+
+    async function loadHistory(reset) {
+        if (historyLoading) return;
+        historyLoading = true;
+        historyRefresh.disabled = true;
+        historyMore.disabled = true;
+
+        if (reset) {
+            historyCursor = null;
+            historyList.replaceChildren();
+            historyMessage.textContent = 'Loading scan history…';
+            historyMessage.classList.remove('hidden');
+        }
+
+        try {
+            const params = new URLSearchParams({ limit: '10' });
+            if (historyCursor) params.set('cursor', historyCursor);
+            const res = await fetch(`/api/scans?${params}`, {
+                headers: { 'X-API-Key': sessionStorage.getItem('api_key') || '' }
+            });
+            if (res.status === 401) return location.reload();
+            if (!res.ok) throw new Error('Could not load scan history.');
+            const data = await res.json();
+            (data.scans || []).forEach(scan => historyList.appendChild(createHistoryItem(scan)));
+            historyCursor = data.next_cursor || null;
+            historyMore.classList.toggle('hidden', !historyCursor);
+
+            if (historyList.childElementCount === 0) {
+                historyMessage.textContent = 'No scans yet.';
+                historyMessage.classList.remove('hidden');
+            } else {
+                historyMessage.classList.add('hidden');
+            }
+        } catch (error) {
+            historyMessage.textContent = error.message;
+            historyMessage.classList.remove('hidden');
+        } finally {
+            historyLoading = false;
+            historyRefresh.disabled = false;
+            historyMore.disabled = false;
+        }
+    }
+
+    function createHistoryItem(scan) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'history-item';
+        const content = document.createElement('span');
+        content.className = 'history-item-content';
+        const target = document.createElement('span');
+        target.className = 'history-target';
+        target.textContent = scan.target || 'Unknown target';
+        const meta = document.createElement('span');
+        meta.className = 'history-meta';
+        const created = new Date(scan.created_at);
+        meta.textContent = `${Number(scan.finding_count) || 0} findings · ${Number.isNaN(created.getTime()) ? 'Unknown date' : created.toLocaleString()}`;
+        content.append(target, meta);
+
+        const status = document.createElement('span');
+        const safeStatus = ['running', 'completed', 'failed', 'cancelled'].includes(scan.status)
+            ? scan.status
+            : 'unknown';
+        status.className = `history-status history-status-${safeStatus}`;
+        status.textContent = safeStatus;
+        button.append(content, status);
+        button.addEventListener('click', () => openHistoricalScan(scan));
+        return button;
+    }
+
+    function openHistoricalScan(scan) {
+        stopPolling();
+        currentScanId = scan.id;
+        allFindings = [];
+        resultsGrid.replaceChildren();
+        resultsContainer.classList.add('hidden');
+        statusContainer.classList.remove('hidden');
+        scanTargetDisplay.textContent = scan.target || '';
+        const status = String(scan.status || '').toLowerCase();
+        statusText.textContent = status || 'loading';
+        statusBadge.querySelector('.pulse-dot').className = `pulse-dot ${status}`;
+        progressFill.className = status === 'completed'
+            ? 'progress-fill done'
+            : status === 'running'
+                ? 'progress-fill active'
+                : 'progress-fill stopped';
+        progressBar.setAttribute('aria-valuetext', `Scan status: ${status || 'loading'}`);
+        cancelScanBtn.classList.toggle('hidden', status !== 'running');
+        resetScanBtn();
+        schedulePoll(0);
+        statusContainer.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
 
     // ─── Stats ───

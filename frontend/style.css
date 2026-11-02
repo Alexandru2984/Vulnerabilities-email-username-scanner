@@ -356,6 +356,19 @@ input::placeholder {
     animation: spin 0.7s linear infinite;
 }
 
+.btn-compact {
+    min-height: 44px;
+    padding: 0.55rem 0.85rem;
+}
+
+.btn-danger {
+    color: #fecaca;
+    background: rgba(239, 68, 68, 0.12);
+    border: 1px solid rgba(239, 68, 68, 0.35);
+}
+
+.btn-danger:hover { background: rgba(239, 68, 68, 0.22); }
+
 /* ─── Scan Card ─── */
 .scan-card {
     margin-bottom: 1.5rem;
@@ -434,6 +447,58 @@ input::placeholder {
     border: 1px solid rgba(99, 102, 241, 0.1);
 }
 
+/* ─── Scan History ─── */
+.history-card { margin-bottom: 1.5rem; }
+
+.section-heading {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-bottom: 1rem;
+}
+
+.section-heading h2 { font-size: 1.2rem; }
+.section-heading p,
+.history-message {
+    color: var(--text-muted);
+    font-size: 0.8rem;
+}
+
+.history-list { display: grid; gap: 0.55rem; }
+
+.history-item {
+    width: 100%;
+    min-height: 58px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0.75rem 0.9rem;
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: var(--radius-sm);
+    background: rgba(15, 23, 42, 0.45);
+    color: var(--text-primary);
+    text-align: left;
+    cursor: pointer;
+}
+
+.history-item:hover,
+.history-item:focus-visible {
+    border-color: var(--border-hover);
+    background: rgba(99, 102, 241, 0.08);
+}
+
+.history-item-content { min-width: 0; display: grid; gap: 0.15rem; }
+.history-target { font-family: var(--font-mono); overflow-wrap: anywhere; }
+.history-meta { color: var(--text-muted); font-size: 0.72rem; }
+.history-status { font-size: 0.72rem; font-weight: 700; text-transform: capitalize; }
+.history-status-running { color: #a5b4fc; }
+.history-status-completed { color: #86efac; }
+.history-status-failed { color: #fca5a5; }
+.history-status-cancelled { color: #fcd34d; }
+.history-more { width: 100%; margin-top: 0.75rem; }
+
 /* ─── Status Card ─── */
 .status-card {
     margin-bottom: 1.5rem;
@@ -444,6 +509,14 @@ input::placeholder {
     justify-content: space-between;
     align-items: flex-start;
     margin-bottom: 1rem;
+}
+
+.status-actions {
+    display: flex;
+    align-items: flex-end;
+    flex-direction: column;
+    gap: 0.65rem;
+    max-width: min(100%, 34rem);
 }
 
 .status-info h3 {
@@ -470,6 +543,7 @@ input::placeholder {
 
 .pulse-dot.completed { background: var(--green); animation: none; }
 .pulse-dot.failed { background: var(--red); animation: none; }
+.pulse-dot.cancelled { background: var(--yellow); animation: none; }
 
 @keyframes pulse {
     0%, 100% { opacity: 1; transform: scale(1); }
@@ -515,6 +589,7 @@ input::placeholder {
 }
 
 .progress-fill.done { width: 100% !important; animation: none; }
+.progress-fill.stopped { width: 100% !important; animation: none; background: var(--yellow); }
 
 /* ─── Stats Row ─── */
 .stats-row {
@@ -782,6 +857,8 @@ footer p {
     .btn-scan { width: 100%; margin-top: 0; }
 
     .status-header { flex-direction: column; gap: 0.5rem; }
+    .status-actions { width: 100%; align-items: stretch; }
+    .scan-target { max-width: 100%; }
 
     .stats-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 
@@ -807,6 +884,8 @@ footer p {
     .auth-section { padding: 0.5rem 0 1.5rem; }
     input[type="text"], input[type="password"] { font-size: 1rem; }
     .scan-header { align-items: flex-start; gap: 0.75rem; }
+    .section-heading { align-items: stretch; flex-direction: column; }
+    .history-item { align-items: flex-start; }
     .results-controls { flex-direction: column; }
     .select-filter { width: 100%; }
     .target-types { gap: 0.3rem; }

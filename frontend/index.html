@@ -81,6 +81,19 @@
                 </div>
             </div>
 
+            <section class="history-card glass-card" aria-labelledby="history-title">
+                <div class="section-heading">
+                    <div>
+                        <h2 id="history-title">Recent scans</h2>
+                        <p>Reopen progress and findings from previous authorized scans.</p>
+                    </div>
+                    <button id="history-refresh" class="btn btn-ghost btn-compact" type="button">Refresh</button>
+                </div>
+                <p id="history-message" class="history-message" role="status">Loading scan history…</p>
+                <div id="history-list" class="history-list"></div>
+                <button id="history-more" class="btn btn-ghost history-more hidden" type="button">Load more</button>
+            </section>
+
             <!-- Status Section -->
             <section id="status-container" class="hidden" aria-labelledby="progress-title">
                 <div class="status-card glass-card">
@@ -92,7 +105,10 @@
                                 <span id="scan-status">Initializing...</span>
                             </div>
                         </div>
-                        <div class="scan-target" id="scan-target-display"></div>
+                        <div class="status-actions">
+                            <div class="scan-target" id="scan-target-display"></div>
+                            <button id="cancel-scan-btn" class="btn btn-danger btn-compact hidden" type="button">Cancel scan</button>
+                        </div>
                     </div>
                     <div class="progress-bar" id="progress-bar" role="progressbar" aria-label="Scan progress" aria-valuetext="Waiting to start">
                         <div class="progress-fill" id="progress-fill"></div>

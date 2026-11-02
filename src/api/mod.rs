@@ -1,11 +1,11 @@
 mod rate_limit;
 
-use crate::core::{Engine, ScanScope, StartScanError};
-use crate::models::{Finding, Scan};
+use crate::core::{CancelScanError, Engine, ScanScope, StartScanError};
+use crate::models::{Finding, Scan, ScanSummary};
 use crate::sqlx::PgPool;
 use axum::{
     Json, Router,
-    extract::{Path, Request, State},
+    extract::{Path, Query, Request, State},
     http::{
         HeaderMap, HeaderValue, StatusCode,
         header::{
@@ -17,6 +17,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use chrono::{DateTime, Utc};
 use rate_limit::RateLimiter;
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
@@ -42,6 +43,9 @@ const SCAN_RATE_LIMIT: u32 = 10;
 const SCAN_RATE_WINDOW: Duration = Duration::from_secs(60);
 const AUTH_FAILURE_RATE_LIMIT: u32 = 20;
 const AUTH_FAILURE_RATE_WINDOW: Duration = Duration::from_secs(5 * 60);
+const DEFAULT_SCAN_HISTORY_LIMIT: u32 = 20;
+const MAX_SCAN_HISTORY_LIMIT: u32 = 50;
+const MAX_SCAN_CURSOR_LENGTH: usize = 128;
 
 struct AppState {
     engine: Arc<Engine>,
@@ -62,6 +66,23 @@ struct ScanRequest {
 struct ScanResponse {
     scan_id: Uuid,
     message: String,
+}
+
+#[derive(Deserialize)]
+struct ScanHistoryQuery {
+    cursor: Option<String>,
+    limit: Option<u32>,
+}
+
+#[derive(Serialize)]
+struct ScanHistoryResponse {
+    scans: Vec<ScanSummary>,
+    next_cursor: Option<String>,
+}
+
+#[derive(Serialize)]
+struct CancelScanResponse {
+    status: &'static str,
 }
 
 #[derive(Serialize)]
@@ -135,7 +156,9 @@ fn build_router(pool: PgPool, api_key: String, scan_scope: ScanScope) -> Router 
         .route("/auth/check", get(auth_check))
         .route("/capabilities", get(capabilities))
         .merge(scan_route)
+        .route("/scans", get(list_scans))
         .route("/scans/{id}", get(get_scan_status))
+        .route("/scans/{id}/cancel", post(cancel_scan))
         .route("/scans/{id}/results", get(get_scan_results))
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -432,6 +455,127 @@ fn map_start_scan_error(error: StartScanError) -> (StatusCode, Json<ErrorRespons
     }
 }
 
+async fn list_scans(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<ScanHistoryQuery>,
+) -> Result<Json<ScanHistoryResponse>, (StatusCode, Json<ErrorResponse>)> {
+    let limit = query.limit.unwrap_or(DEFAULT_SCAN_HISTORY_LIMIT);
+    if !(1..=MAX_SCAN_HISTORY_LIMIT).contains(&limit) {
+        return Err(bad_request(format!(
+            "History limit must be between 1 and {MAX_SCAN_HISTORY_LIMIT}."
+        )));
+    }
+
+    let (before_at, before_id) = match query.cursor.as_deref() {
+        Some(cursor) => {
+            let (created_at, id) = parse_scan_cursor(cursor).map_err(bad_request)?;
+            (Some(created_at), Some(id))
+        }
+        None => (None, None),
+    };
+
+    let mut scans = crate::sqlx::query_as::<_, ScanSummary>(
+        r#"
+        SELECT
+            scans.id,
+            scans.target,
+            scans.status,
+            scans.created_at,
+            scans.completed_at,
+            (SELECT COUNT(*) FROM findings WHERE findings.scan_id = scans.id) AS finding_count
+        FROM scans
+        WHERE ($1::timestamptz IS NULL OR (scans.created_at, scans.id) < ($1::timestamptz, $2::uuid))
+        ORDER BY scans.created_at DESC, scans.id DESC
+        LIMIT $3
+        "#,
+    )
+    .bind(before_at)
+    .bind(before_id)
+    .bind(i64::from(limit) + 1)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|error| {
+        error!(error = ?error, "Database error listing scan history");
+        internal_error()
+    })?;
+
+    let has_more = scans.len() > limit as usize;
+    if has_more {
+        scans.truncate(limit as usize);
+    }
+    let next_cursor = has_more && !scans.is_empty();
+    let next_cursor =
+        next_cursor.then(|| make_scan_cursor(scans.last().expect("checked non-empty")));
+
+    Ok(Json(ScanHistoryResponse { scans, next_cursor }))
+}
+
+async fn cancel_scan(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<CancelScanResponse>, (StatusCode, Json<ErrorResponse>)> {
+    state
+        .engine
+        .cancel_scan(id)
+        .await
+        .map_err(|error| match error {
+            CancelScanError::NotFound => (
+                StatusCode::NOT_FOUND,
+                Json(ErrorResponse {
+                    error: CancelScanError::NotFound.to_string(),
+                }),
+            ),
+            CancelScanError::NotRunning => (
+                StatusCode::CONFLICT,
+                Json(ErrorResponse {
+                    error: CancelScanError::NotRunning.to_string(),
+                }),
+            ),
+            CancelScanError::Internal(source) => {
+                error!(error = ?source, scan_id = %id, "Internal error cancelling scan");
+                internal_error()
+            }
+        })?;
+
+    Ok(Json(CancelScanResponse {
+        status: "cancelled",
+    }))
+}
+
+fn parse_scan_cursor(cursor: &str) -> Result<(DateTime<Utc>, Uuid), String> {
+    if cursor.is_empty() || cursor.len() > MAX_SCAN_CURSOR_LENGTH {
+        return Err("Invalid scan history cursor.".to_string());
+    }
+    let (timestamp, id) = cursor
+        .split_once('|')
+        .ok_or_else(|| "Invalid scan history cursor.".to_string())?;
+    let created_at = DateTime::parse_from_rfc3339(timestamp)
+        .map_err(|_| "Invalid scan history cursor.".to_string())?
+        .with_timezone(&Utc);
+    let id = Uuid::parse_str(id).map_err(|_| "Invalid scan history cursor.".to_string())?;
+    Ok((created_at, id))
+}
+
+fn make_scan_cursor(scan: &ScanSummary) -> String {
+    format!("{}|{}", scan.created_at.to_rfc3339(), scan.id)
+}
+
+fn bad_request(message: String) -> (StatusCode, Json<ErrorResponse>) {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(ErrorResponse { error: message }),
+    )
+}
+
+fn internal_error() -> (StatusCode, Json<ErrorResponse>) {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(ErrorResponse {
+            error: "An internal error occurred. Please try again later.".to_string(),
+        }),
+    )
+}
+
 /// Handler to get scan status
 async fn get_scan_status(
     State(state): State<Arc<AppState>>,
@@ -546,6 +690,20 @@ mod tests {
     #[test]
     fn result_limit_fetches_one_extra_row_for_truncation_detection() {
         assert_eq!(MAX_RESULTS_PER_RESPONSE + 1, 1_001);
+    }
+
+    #[test]
+    fn scan_history_cursor_round_trips_and_rejects_bad_input() {
+        let created_at = DateTime::parse_from_rfc3339("2026-11-02T00:30:00.123Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let id = Uuid::parse_str("8f45daf3-03a4-4ac4-ac4a-a720399df892").unwrap();
+        let cursor = format!("{}|{}", created_at.to_rfc3339(), id);
+
+        assert_eq!(parse_scan_cursor(&cursor).unwrap(), (created_at, id));
+        assert!(parse_scan_cursor("").is_err());
+        assert!(parse_scan_cursor("not-a-cursor").is_err());
+        assert!(parse_scan_cursor(&"x".repeat(MAX_SCAN_CURSOR_LENGTH + 1)).is_err());
     }
 
     // ─── HTTP-layer integration tests ───

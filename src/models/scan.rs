@@ -12,12 +12,23 @@ pub struct Scan {
     pub completed_at: Option<DateTime<Utc>>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScanSummary {
+    pub id: Uuid,
+    pub target: String,
+    pub status: ScanStatus,
+    pub created_at: DateTime<Utc>,
+    pub completed_at: Option<DateTime<Utc>>,
+    pub finding_count: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum ScanStatus {
     Running,
     Completed,
     Failed,
+    Cancelled,
 }
 
 impl<'row> FromRow<'row, PgRow> for Scan {
@@ -27,6 +38,7 @@ impl<'row> FromRow<'row, PgRow> for Scan {
             "running" => ScanStatus::Running,
             "completed" => ScanStatus::Completed,
             "failed" => ScanStatus::Failed,
+            "cancelled" => ScanStatus::Cancelled,
             _ => return Err(invalid_enum_value("scan status", &raw_status)),
         };
 
@@ -36,6 +48,20 @@ impl<'row> FromRow<'row, PgRow> for Scan {
             status,
             created_at: row.try_get("created_at")?,
             completed_at: row.try_get("completed_at")?,
+        })
+    }
+}
+
+impl<'row> FromRow<'row, PgRow> for ScanSummary {
+    fn from_row(row: &'row PgRow) -> Result<Self, Error> {
+        let scan = Scan::from_row(row)?;
+        Ok(Self {
+            id: scan.id,
+            target: scan.target,
+            status: scan.status,
+            created_at: scan.created_at,
+            completed_at: scan.completed_at,
+            finding_count: row.try_get("finding_count")?,
         })
     }
 }

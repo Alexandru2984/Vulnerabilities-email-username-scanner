@@ -19,6 +19,7 @@ serde_json = "1.0.154"
 sqlx-core = { version = "=0.8.6", default-features = false, features = ["_rt-tokio", "_tls-none", "uuid", "chrono", "json", "migrate"] }
 sqlx-postgres = { version = "=0.8.6", default-features = false, features = ["uuid", "chrono", "json", "migrate"] }
 tokio = { version = "1.54.1", features = ["full"] }
+tokio-util = { version = "0.7.20", features = ["rt"] }
 tower = { version = "0.5.3", features = ["limit", "util"] }
 tower-http = { version = "0.6.11", features = ["fs", "cors", "trace", "limit", "timeout"] }
 tracing = "0.1.44"
