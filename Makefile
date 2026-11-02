@@ -13,7 +13,7 @@ test:
 	CARGO_TARGET_DIR=$${CARGO_TARGET_DIR:-/tmp/recon-cargo-target} cargo test --locked
 
 audit:
-	cargo audit --ignore RUSTSEC-2023-0071
+	cargo audit
 
 docker-config:
 	docker compose --env-file .env.example config >/dev/null

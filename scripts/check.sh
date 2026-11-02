@@ -21,5 +21,5 @@ trap cleanup EXIT
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
-cargo audit --ignore RUSTSEC-2023-0071
+cargo audit
 docker compose --env-file .env.example config >/dev/null
