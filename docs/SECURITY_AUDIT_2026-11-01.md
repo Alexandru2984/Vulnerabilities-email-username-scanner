@@ -10,7 +10,7 @@ inspection, and non-destructive database privilege checks.
 ## Executive verdict
 
 **Verdict: RED — major technical controls are deployed, but identity/edge access,
-off-host recovery, controlled egress, and alerting remain production blockers.**
+independent recovery-key custody, controlled egress, and alerting remain production blockers.**
 
 The application already had useful controls: SSRF validation of all resolved
 addresses, redirect blocking in target-facing HTTP plugins, a loopback-only
@@ -23,7 +23,7 @@ unbounded/detached network work, vulnerable dependencies, and a publicly
 reachable administrative scanner protected only by a shared bearer key. The
 database, worker, dependency, container, proxy, backup, and target-scope fixes
 have since been deployed and verified. Cloudflare Access/OIDC, per-human
-identity, off-host backup/key custody, controlled application egress, and
+identity, independent recovery-key custody, controlled application egress, and
 automatic alerting are still open; the RED verdict therefore remains.
 
 ## Production facts observed
@@ -55,7 +55,7 @@ automatic alerting are still open; the RED verdict therefore remains.
 | SEC-005 | High | One static bearer key protects all users and all scans; no identity, MFA, role, revocation scope, session expiry, or per-user ownership exists. | Open; Cloudflare Access is the immediate compensating control |
 | SEC-006 | High | A valid key could actively scan arbitrary public targets (ports and sensitive paths). | Fixed and deployed 2026-11-02: startup is fail-closed, a typed allowlist is enforced before DNS/DB/workers, and wildcard-all requires an explicit unrestricted mode |
 | SEC-007 | High | Emails/usernames/targets were logged in clear and sent to multiple external providers/sites. Disclosure, lawful basis, vendor review, and data-subject workflow are absent. | Cleartext target logging fixed in `66995b7`; governance remains open |
-| SEC-008 | High | No scanner-specific scheduled backup, off-host copy, encryption policy, restore test, or RPO/RTO evidence was found. | Partially fixed: encrypted local backups/restore drill are deployed; rclone upload/read-back and hardened timer are tested but not activated because Drive returns quota errors and the R2 bucket name is unknown; independent key custody remains open |
+| SEC-008 | High | No scanner-specific scheduled backup, off-host copy, encryption policy, restore test, or RPO/RTO evidence was found. | Partially fixed: encrypted local/off-host backups are scheduled, all ten Drive objects passed download comparison, and a downloaded archive restored with seven migrations; owner-managed Drive OAuth, independent recovery secrets, alerting, and full-VPS RTO drill remain open |
 | SEC-009 | High | Application egress is unrestricted. App-level SSRF checks are strong, but plugin/supply-chain compromise can still reach networks available to the container. | Partially fixed: DB is isolated on an internal network; controlled app egress proxy/firewall remains open |
 | SEC-010 | High | There was no durable audit trail for sensitive scan actions. | Partially fixed 2026-11-02: target/IP-free events correlate scan start/cancel/delete to request ID and credential label; deletion is atomic with audit; human identity still requires Access/OIDC |
 | SEC-011 | Medium | Application and proxy security headers conflicted. | Fixed and deployed: Nginx owns one strict public policy and hides upstream duplicates |
@@ -88,8 +88,10 @@ automatic alerting are still open; the RED verdict therefore remains.
    human operator because Cloudflare Access/OIDC is absent.
 2. **Elevation/pivot — Medium × High:** application egress is not yet constrained
    at the network layer if a plugin or dependency is compromised.
-3. **Recovery failure — Medium × High:** encrypted local backups exist, but a VPS
-   loss can still remove both production data and the only backup copy/key.
+3. **Recovery failure — Medium × High:** verified off-host ciphertext exists, but
+   a VPS loss can still remove the only age identity/crypt configuration if
+   independent recovery-secret custody is not completed. The shared Drive OAuth
+   client also remains vulnerable to intermittent API throttling.
 
 ## Blast radius and FAIR inputs
 
@@ -134,13 +136,15 @@ was found.
 ## Ship gates
 
 Completed gates: advisory-free image, dedicated DB role, fail-closed target
-allowlist, encrypted scheduled backup plus restore drill, container cgroup limits,
+allowlist, encrypted scheduled local/off-host backups plus cloud-download restore
+drill, container cgroup limits,
 consolidated proxy headers, private indexing policy, and request/audit correlation.
 
 Open gates before a GREEN verdict:
 
 - enable Cloudflare Access with MFA/allow policy for the entire hostname;
-- create an off-host backup copy and independent recovery-key custody;
+- establish independent age/crypt/account recovery-secret custody and a
+  scanner-owned Drive OAuth profile; off-host copying and restore are verified;
 - enforce/monitor controlled application egress;
 - configure security alerts with an on-call receiver and complete a tabletop;
 - replace the shared credential with human identity/RBAC and complete privacy/vendor governance.

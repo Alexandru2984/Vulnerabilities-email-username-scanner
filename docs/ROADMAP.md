@@ -17,8 +17,10 @@ change. Production deployment is a separate, explicitly verified step.
 - Add cgroup limits (`memory`, `CPU`, `PIDs`) and alert before OOM.
 - Enforce egress deny rules for loopback, RFC1918, link-local, metadata, CGNAT,
   Docker bridges, VPS public IPs, and internal DNS; allow required providers.
-- Create encrypted daily backups, off-host retention, checksum verification, and
-  quarterly restore tests with explicit RPO/RTO.
+- Complete independent recovery-secret custody and an owner-managed Drive OAuth
+  profile for the deployed encrypted local/off-host backups. Add quarterly
+  replacement-VPS recovery drills and measure RTO; upload/download checks and
+  a cloud-download database restore are already verified.
 - Consolidate Nginx headers, add scanner-specific origin guard and rate limits,
   disable analytics on the admin surface, and return a scanner-specific
   `robots.txt` plus `X-Robots-Tag`.

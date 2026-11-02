@@ -25,8 +25,10 @@ credentials, application `.env`, partial dumps, and status files are excluded.
   marker is refreshed when retries run out.
 - Remote retention is deliberately not pruned by the VPS. Set any retention or
   write-once policy through a separately administered storage policy.
-- Keep the age identity and storage recovery credentials in an independent
-  offline/password-manager location. Do not store them alongside the archives.
+- Keep the age identity, rclone crypt passwords/configuration, and cloud account
+  recovery credentials in an independent offline/password-manager location.
+  Both encryption layers must be recoverable. Do not store their secrets
+  alongside the archives.
 
 Rclone documents the behavior of
 [`copy`](https://rclone.org/commands/rclone_copy/) and
@@ -97,8 +99,18 @@ The existing remotes are `gdrive`, `gdrive-vps-crypt`, and `r2`.
 - R2 rejected account-level `ListBuckets`. This can be consistent with a
   bucket-scoped credential; it does not prove that access to an intended bucket
   is broken. The bucket name is needed before a scoped probe/upload.
-- Off-host activation remains pending until a destination passes a real upload
-  and download check. Independent key custody remains unverified.
+- The Drive destination `gdrive-vps-crypt:recon-scanner` passed an actual upload
+  and full download comparison: five archives plus five checksum files, zero
+  differences. The latest archive was separately downloaded, SHA-256 checked,
+  decrypted, and restored into an isolated test database with seven migrations.
+- The hardened systemd service also completed successfully with ten matching
+  files. `recon-backup-offsite.timer` is enabled for the daily 04:10 schedule
+  with up to ten minutes of jitter. The success marker records verification
+  time and archive count.
+- The shared OAuth client's API throttling remains intermittent. Bounded retry
+  handled the observed failures, but an owner-managed client is still required
+  for long-term stability. Independent recovery-key/crypt-config custody remains
+  unverified. R2 is an unused alternative, not a blocker for the Drive copy.
 
 Local regression coverage is available with `make test-backup`; it uses real
 rclone with an isolated local alias and makes no cloud requests.
