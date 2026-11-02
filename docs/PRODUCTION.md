@@ -141,6 +141,11 @@ Local encrypted backups are not sufficient disaster recovery. Synchronize the
 `.dump.age` and `.sha256` files to a separately credentialed off-host location,
 monitor timer failures, and record the tested RPO/RTO.
 
+The tested rclone uploader and hardened off-host timer are documented in
+`docs/OFFSITE_BACKUPS.md`. Activate them only after the actual destination passes
+upload/download verification. Cloudflare Access settings for this hostname are
+documented in `docs/CLOUDFLARE_ACCESS.md`.
+
 Health endpoints:
 
 - `/api/health`: process liveness.

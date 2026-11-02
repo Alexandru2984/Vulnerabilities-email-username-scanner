@@ -132,6 +132,7 @@ Local checks mirror CI:
 ```bash
 make check
 make test-postgres
+make test-backup
 docker compose --env-file .env.example config
 ```
 
@@ -146,6 +147,10 @@ task cancellation, partial-result status, guarded deletion, and rollback when
 the audit insert fails. CI runs the same tests against a dedicated test database.
 Tests require `TEST_DATABASE_URL` to name local `recon_budget_test` and never
 fall back to the production `DATABASE_URL`.
+
+`make test-backup` exercises real rclone against an isolated local alias,
+checking the upload allowlist, checksums, remote overwrite rejection, stale
+archives, and success-marker behavior. It does not contact cloud storage.
 
 The production stage uses a pinned distroless non-root image. Its healthcheck is
 implemented by the application binary, so the runtime contains no shell, package

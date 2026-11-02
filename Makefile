@@ -1,4 +1,4 @@
-.PHONY: fmt fmt-check clippy test test-postgres audit docker-config docker-build preflight check
+.PHONY: fmt fmt-check clippy test test-postgres test-backup audit docker-config docker-build preflight check
 
 fmt:
 	cargo fmt
@@ -14,6 +14,9 @@ test:
 
 test-postgres:
 	bash scripts/test-postgres.sh
+
+test-backup:
+	bash tests/test-offsite-backup.sh
 
 audit:
 	cargo audit

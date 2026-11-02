@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily verified off-host Autorecon backup copy
+
+[Timer]
+OnCalendar=*-*-* 04:10:00 Europe/Bucharest
+RandomizedDelaySec=10m
+Persistent=true
+Unit=recon-backup-offsite.service
+
+[Install]
+WantedBy=timers.target

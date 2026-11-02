@@ -1,0 +1,30 @@
+[Unit]
+Description=Upload and verify encrypted Autorecon backups off-host
+Wants=network-online.target
+After=network-online.target recon-backup.service
+
+[Service]
+Type=oneshot
+User=micu
+Group=micu
+WorkingDirectory=/home/micu/Vulnerabilities-email-username-scanner
+EnvironmentFile=/home/micu/.config/recon-scanner/offsite.env
+ExecStart=/bin/bash /home/micu/Vulnerabilities-email-username-scanner/scripts/sync-backup-offsite.sh
+TimeoutStartSec=20min
+UMask=0077
+NoNewPrivileges=true
+PrivateDevices=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/micu/backups/recon /home/micu/.config/rclone
+InaccessiblePaths=/home/micu/.config/recon-scanner/backup-age-identity.txt /home/micu/Vulnerabilities-email-username-scanner/.env
+ProtectControlGroups=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+LockPersonality=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+CapabilityBoundingSet=
+AmbientCapabilities=
