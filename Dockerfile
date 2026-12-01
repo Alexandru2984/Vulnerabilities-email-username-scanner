@@ -15,9 +15,12 @@ COPY Cargo.toml Cargo.lock ./
 COPY src ./src
 COPY migrations ./migrations
 
+# Git-restored sources can be older than artifacts in the shared Cargo cache.
+# Rebuild the application crate while retaining compiled dependencies.
 RUN --mount=type=cache,id=recon-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=recon-cargo-git,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=recon-cargo-target,target=/usr/src/recon-agent/target,sharing=locked \
+    cargo clean --release --package antigravity_loose && \
     cargo build --locked --release && \
     install -m 0755 target/release/antigravity_loose /tmp/recon-agent
 
