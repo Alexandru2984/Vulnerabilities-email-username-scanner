@@ -6,9 +6,9 @@ FROM rust:1.91.0-slim@sha256:d9ba8014603166915f7e0fcaa9af09df2a1fc30547e75a72c1d
 
 WORKDIR /usr/src/recon-agent
 
-# Install pkg-config and openssl (required for reqwest and sqlx)
+# Install trust roots for dependency downloads.
 RUN DEBIAN_FRONTEND=noninteractive apt-get update && \
-    apt-get install -y --no-install-recommends pkg-config libssl-dev ca-certificates && \
+    apt-get install -y --no-install-recommends ca-certificates && \
     rm -rf /var/lib/apt/lists/*
 
 COPY Cargo.toml Cargo.lock ./
@@ -21,9 +21,16 @@ RUN --mount=type=cache,id=recon-cargo-registry,target=/usr/local/cargo/registry,
     cargo build --locked --release && \
     install -m 0755 target/release/antigravity_loose /tmp/recon-agent
 
-# Runtime stage: distroless removes the shell, package manager, curl, login,
-# mount, Perl, and other utilities that are unnecessary attack surface.
-FROM gcr.io/distroless/cc-debian13:nonroot@sha256:08476c244888bfb425bae1ae4dd7c17f093e972aab8426883d97f3c6f280f7c1
+# Source Rust's unwind library and its package metadata from the matching
+# distroless release, without importing C++ or OpenSSL runtime dependencies.
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:29ee70762214fe8190cea04ef1c0a84a8365879e047ce8f911ae5a5ab2355fa2 AS runtime-libs
+
+# Reqwest uses Rustls and SQLx has TLS disabled for the private database network.
+# Keep glibc and CA certificates, without unused OpenSSL, zlib, or zstd libraries.
+FROM gcr.io/distroless/base-nossl-debian13:nonroot@sha256:4006ac92504be607b70de01d1f64f38288c69fcd8faa820f6d3aed266ea32ac5
+
+COPY --from=runtime-libs /usr/lib/*-linux-gnu/libgcc_s.so.1 /usr/lib/
+COPY --from=runtime-libs /var/lib/dpkg/status.d/libgcc-s1 /var/lib/dpkg/status.d/libgcc-s1
 
 WORKDIR /app
 

@@ -139,7 +139,8 @@ docker compose --env-file .env.example config
 CI additionally pins every third-party action to a commit SHA, scans repository
 secrets/misconfiguration and HIGH/CRITICAL runtime-image vulnerabilities with
 Trivy, and publishes a CycloneDX SBOM artifact. A weekly scheduled run catches
-advisories that appear without a source change.
+advisories that appear without a source change. CI also starts the final runtime
+image against a disposable PostgreSQL instance and checks application readiness.
 
 `make test-postgres` starts a disposable, resource-limited PostgreSQL container
 with an in-memory data directory. Synthetic plugins verify exact finding caps,
@@ -152,7 +153,9 @@ fall back to the production `DATABASE_URL`.
 checking the upload allowlist, checksums, remote overwrite rejection, stale
 archives, and success-marker behavior. It does not contact cloud storage.
 
-The production stage uses a pinned distroless non-root image. Its healthcheck is
+The production stage uses a pinned distroless non-root image with glibc, CA
+certificates, and Rust's unwind library. HTTPS uses Rustls, so unused OpenSSL and
+compression libraries are excluded from the runtime. Its healthcheck is
 implemented by the application binary, so the runtime contains no shell, package
 manager, `curl`, login tools, or other general-purpose administration utilities.
 
