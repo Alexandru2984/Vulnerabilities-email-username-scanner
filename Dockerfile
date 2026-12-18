@@ -2,7 +2,7 @@
 
 # Pin reviewed manifests so a mutable registry tag cannot silently change a
 # production rebuild. Dependency and base-image updates remain explicit commits.
-FROM rust:1.91.0-slim@sha256:d9ba8014603166915f7e0fcaa9af09df2a1fc30547e75a72c1d34165139f036a AS builder
+FROM rust:1.100.0-slim@sha256:24516ae4487ab804e3db145c93f7240e58e225587ab9b7c62ea31a218727bf67 AS builder
 
 WORKDIR /usr/src/recon-agent
 
