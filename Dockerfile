@@ -26,7 +26,7 @@ RUN --mount=type=cache,id=recon-cargo-registry,target=/usr/local/cargo/registry,
 
 # Source Rust's unwind library and its package metadata from the matching
 # distroless release, without importing C++ or OpenSSL runtime dependencies.
-FROM gcr.io/distroless/cc-debian13:nonroot@sha256:29ee70762214fe8190cea04ef1c0a84a8365879e047ce8f911ae5a5ab2355fa2 AS runtime-libs
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd AS runtime-libs
 
 # Reqwest uses Rustls and SQLx has TLS disabled for the private database network.
 # Keep glibc and CA certificates, without unused OpenSSL, zlib, or zstd libraries.
