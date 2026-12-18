@@ -30,7 +30,7 @@ FROM gcr.io/distroless/cc-debian13:nonroot@sha256:29ee70762214fe8190cea04ef1c0a8
 
 # Reqwest uses Rustls and SQLx has TLS disabled for the private database network.
 # Keep glibc and CA certificates, without unused OpenSSL, zlib, or zstd libraries.
-FROM gcr.io/distroless/base-nossl-debian13:nonroot@sha256:4006ac92504be607b70de01d1f64f38288c69fcd8faa820f6d3aed266ea32ac5
+FROM gcr.io/distroless/base-nossl-debian13:nonroot@sha256:a6d287ece9070d33e24682f426e24c95f3ee30ca5a5ffc0826d6be87aba0441b
 
 COPY --from=runtime-libs /usr/lib/*-linux-gnu/libgcc_s.so.1 /usr/lib/
 COPY --from=runtime-libs /var/lib/dpkg/status.d/libgcc-s1 /var/lib/dpkg/status.d/libgcc-s1
