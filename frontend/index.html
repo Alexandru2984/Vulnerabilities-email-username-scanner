@@ -111,9 +111,12 @@
                             <button id="delete-scan-btn" class="btn btn-danger btn-compact hidden" type="button">Delete scan data</button>
                         </div>
                     </div>
-                    <div class="progress-bar" id="progress-bar" role="progressbar" aria-label="Scan progress" aria-valuetext="Waiting to start">
-                        <div class="progress-fill" id="progress-fill"></div>
+                    <div class="progress-meta-row">
+                        <span id="progress-summary" class="progress-summary">Waiting to start…</span>
+                        <span id="progress-elapsed" class="progress-elapsed">00:00</span>
                     </div>
+                    <progress id="scan-progress" class="scan-progress" max="100" value="0" aria-label="Scan progress"></progress>
+                    <div id="plugin-progress-list" class="plugin-progress-list hidden" aria-label="Per-plugin progress"></div>
                     <div class="stats-row" id="stats-row">
                         <div class="stat">
                             <span class="stat-value" id="stat-total">0</span>
@@ -142,21 +145,39 @@
             <!-- Results Section -->
             <section id="results-container" class="hidden" aria-labelledby="findings-title">
                 <div class="results-header">
-                    <h2 id="findings-title">Findings</h2>
-                    <div class="results-controls">
-                        <label class="sr-only" for="filter-severity">Filter by severity</label>
-                        <select id="filter-severity" class="select-filter">
-                            <option value="all">All Severities</option>
-                            <option value="high">🔴 High</option>
-                            <option value="medium">🟡 Medium</option>
-                            <option value="low">🔵 Low</option>
-                            <option value="info">⚪ Info</option>
-                        </select>
-                        <label class="sr-only" for="filter-plugin">Filter by plugin</label>
-                        <select id="filter-plugin" class="select-filter">
-                            <option value="all">All Plugins</option>
-                        </select>
+                    <div>
+                        <h2 id="findings-title">Findings</h2>
+                        <p id="results-count" class="results-count" role="status"></p>
                     </div>
+                    <div class="export-actions" role="group" aria-label="Export scan report">
+                        <button class="btn btn-ghost btn-compact export-btn" type="button" data-export-format="json">Export JSON</button>
+                        <button class="btn btn-ghost btn-compact export-btn" type="button" data-export-format="csv">Export CSV</button>
+                        <button class="btn btn-ghost btn-compact export-btn" type="button" data-export-format="sarif">Export SARIF</button>
+                    </div>
+                </div>
+                <div class="results-controls">
+                    <label class="sr-only" for="filter-search">Search findings</label>
+                    <input type="search" id="filter-search" class="search-filter" placeholder="Search findings, hosts, ports, headers…" autocomplete="off" spellcheck="false">
+                    <label class="sr-only" for="filter-severity">Filter by severity</label>
+                    <select id="filter-severity" class="select-filter">
+                        <option value="all">All Severities</option>
+                        <option value="critical">🟣 Critical</option>
+                        <option value="high">🔴 High</option>
+                        <option value="medium">🟡 Medium</option>
+                        <option value="low">🔵 Low</option>
+                        <option value="info">⚪ Info</option>
+                    </select>
+                    <label class="sr-only" for="filter-plugin">Filter by plugin</label>
+                    <select id="filter-plugin" class="select-filter">
+                        <option value="all">All Plugins</option>
+                    </select>
+                    <label class="sr-only" for="sort-findings">Sort findings</label>
+                    <select id="sort-findings" class="select-filter">
+                        <option value="newest">Sort: Newest</option>
+                        <option value="severity">Sort: Severity</option>
+                        <option value="plugin">Sort: Plugin</option>
+                    </select>
+                    <button id="clear-filters-btn" class="btn btn-ghost btn-compact hidden" type="button">Clear</button>
                 </div>
                 <p id="results-note" class="results-note hidden" role="status"></p>
                 <div id="results-grid" class="results-grid">
