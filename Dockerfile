@@ -2,7 +2,7 @@
 
 # Pin reviewed manifests so a mutable registry tag cannot silently change a
 # production rebuild. Dependency and base-image updates remain explicit commits.
-FROM rust:1.91.0-slim@sha256:d9ba8014603166915f7e0fcaa9af09df2a1fc30547e75a72c1d34165139f036a AS builder
+FROM rust:1.100.0-slim@sha256:24516ae4487ab804e3db145c93f7240e58e225587ab9b7c62ea31a218727bf67 AS builder
 
 WORKDIR /usr/src/recon-agent
 
@@ -26,11 +26,11 @@ RUN --mount=type=cache,id=recon-cargo-registry,target=/usr/local/cargo/registry,
 
 # Source Rust's unwind library and its package metadata from the matching
 # distroless release, without importing C++ or OpenSSL runtime dependencies.
-FROM gcr.io/distroless/cc-debian13:nonroot@sha256:29ee70762214fe8190cea04ef1c0a84a8365879e047ce8f911ae5a5ab2355fa2 AS runtime-libs
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd AS runtime-libs
 
 # Reqwest uses Rustls and SQLx has TLS disabled for the private database network.
 # Keep glibc and CA certificates, without unused OpenSSL, zlib, or zstd libraries.
-FROM gcr.io/distroless/base-nossl-debian13:nonroot@sha256:4006ac92504be607b70de01d1f64f38288c69fcd8faa820f6d3aed266ea32ac5
+FROM gcr.io/distroless/base-nossl-debian13:nonroot@sha256:a6d287ece9070d33e24682f426e24c95f3ee30ca5a5ffc0826d6be87aba0441b
 
 COPY --from=runtime-libs /usr/lib/*-linux-gnu/libgcc_s.so.1 /usr/lib/
 COPY --from=runtime-libs /var/lib/dpkg/status.d/libgcc-s1 /var/lib/dpkg/status.d/libgcc-s1
