@@ -1,10 +1,10 @@
 use super::{Plugin, TargetType};
 use crate::models::{Finding, FindingSeverity};
 use async_trait::async_trait;
-use chrono::Utc;
 use hickory_resolver::{
     TokioResolver, config::*, net::runtime::TokioRuntimeProvider, proto::rr::RData,
 };
+use time::OffsetDateTime;
 use tokio::sync::mpsc;
 use tracing::info;
 use uuid::Uuid;
@@ -149,7 +149,7 @@ impl DnsPlugin {
             finding_type: finding_type.to_string(),
             data,
             severity: FindingSeverity::Info,
-            created_at: Utc::now(),
+            created_at: OffsetDateTime::now_utc(),
         };
         let _ = out_chan.send(finding).await;
     }

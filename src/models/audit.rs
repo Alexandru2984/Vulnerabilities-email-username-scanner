@@ -1,6 +1,6 @@
 use crate::sqlx::{Error, FromRow, Row, postgres::PgRow};
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -11,7 +11,8 @@ pub struct AuditEvent {
     pub scan_id: Option<Uuid>,
     pub actor_id: String,
     pub request_id: String,
-    pub occurred_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub occurred_at: OffsetDateTime,
 }
 
 impl<'row> FromRow<'row, PgRow> for AuditEvent {

@@ -17,7 +17,6 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use chrono::{DateTime, Utc};
 use rate_limit::RateLimiter;
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
@@ -26,6 +25,7 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 use std::time::{Duration, Instant};
+use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 use tower::limit::ConcurrencyLimitLayer;
 use tower_http::{
     cors::CorsLayer,
@@ -754,7 +754,7 @@ async fn delete_scan(
     .bind(Uuid::new_v4())
     .bind(&state.actor_id)
     .bind(&request_id.0)
-    .bind(Utc::now())
+    .bind(OffsetDateTime::now_utc())
     .fetch_optional(&state.pool)
     .await;
 
@@ -870,7 +870,7 @@ async fn record_audit_event(
     .bind(scan_id)
     .bind(&state.actor_id)
     .bind(&request_id.0)
-    .bind(Utc::now())
+    .bind(OffsetDateTime::now_utc())
     .execute(&state.pool)
     .await;
 
@@ -883,22 +883,27 @@ async fn record_audit_event(
     }
 }
 
-fn parse_scan_cursor(cursor: &str) -> Result<(DateTime<Utc>, Uuid), String> {
+fn parse_scan_cursor(cursor: &str) -> Result<(OffsetDateTime, Uuid), String> {
     if cursor.is_empty() || cursor.len() > MAX_SCAN_CURSOR_LENGTH {
         return Err("Invalid scan history cursor.".to_string());
     }
     let (timestamp, id) = cursor
         .split_once('|')
         .ok_or_else(|| "Invalid scan history cursor.".to_string())?;
-    let created_at = DateTime::parse_from_rfc3339(timestamp)
+    let created_at = OffsetDateTime::parse(timestamp, &Rfc3339)
         .map_err(|_| "Invalid scan history cursor.".to_string())?
-        .with_timezone(&Utc);
+        .to_offset(UtcOffset::UTC);
     let id = Uuid::parse_str(id).map_err(|_| "Invalid scan history cursor.".to_string())?;
     Ok((created_at, id))
 }
 
 fn make_scan_cursor(scan: &ScanSummary) -> String {
-    format!("{}|{}", scan.created_at.to_rfc3339(), scan.id)
+    let timestamp = scan
+        .created_at
+        .to_offset(UtcOffset::UTC)
+        .format(&Rfc3339)
+        .expect("UTC timestamp always formats as RFC 3339");
+    format!("{timestamp}|{}", scan.id)
 }
 
 fn bad_request(message: String) -> (StatusCode, Json<ErrorResponse>) {
@@ -1054,13 +1059,27 @@ mod tests {
 
     #[test]
     fn scan_history_cursor_round_trips_and_rejects_bad_input() {
-        let created_at = DateTime::parse_from_rfc3339("2026-11-02T00:30:00.123Z")
+        let created_at = OffsetDateTime::parse("2026-11-02T00:30:00.123Z", &Rfc3339)
             .unwrap()
-            .with_timezone(&Utc);
+            .to_offset(UtcOffset::UTC);
         let id = Uuid::parse_str("8f45daf3-03a4-4ac4-ac4a-a720399df892").unwrap();
-        let cursor = format!("{}|{}", created_at.to_rfc3339(), id);
+        let summary = ScanSummary {
+            id,
+            target: "example.com".to_string(),
+            status: crate::models::ScanStatus::Completed,
+            created_at,
+            completed_at: None,
+            finding_count: 0,
+        };
+        let cursor = make_scan_cursor(&summary);
 
         assert_eq!(parse_scan_cursor(&cursor).unwrap(), (created_at, id));
+        assert_eq!(
+            parse_scan_cursor(&format!("2026-11-02T02:30:00.123+02:00|{id}")).unwrap(),
+            (created_at, id)
+        );
+        let serialized = serde_json::to_value(&summary).unwrap();
+        assert_eq!(serialized["created_at"], "2026-11-02T00:30:00.123Z");
         assert!(parse_scan_cursor("").is_err());
         assert!(parse_scan_cursor("not-a-cursor").is_err());
         assert!(parse_scan_cursor(&"x".repeat(MAX_SCAN_CURSOR_LENGTH + 1)).is_err());

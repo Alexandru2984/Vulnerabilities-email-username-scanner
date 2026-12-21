@@ -1,9 +1,9 @@
 use super::{Plugin, TargetType};
 use crate::models::{Finding, FindingSeverity};
 use async_trait::async_trait;
-use chrono::Utc;
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
+use time::OffsetDateTime;
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
@@ -71,7 +71,7 @@ impl Plugin for PortScannerPlugin {
                     "open_ports": open_ports,
                 }),
                 severity: FindingSeverity::Info,
-                created_at: Utc::now(),
+                created_at: OffsetDateTime::now_utc(),
             };
             let _ = out_chan.send(finding).await;
         }

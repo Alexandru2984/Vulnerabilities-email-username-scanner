@@ -1,7 +1,6 @@
 use crate::models::Finding;
 use crate::plugins::{TargetType, get_all_plugins};
 use crate::sqlx::PgPool;
-use chrono::Utc;
 use futures::StreamExt;
 use ipnet::IpNet;
 use regex::Regex;
@@ -14,6 +13,7 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 use std::time::Duration;
+use time::{Duration as TimeDuration, OffsetDateTime};
 use tokio::sync::{Mutex, Semaphore, mpsc};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
@@ -178,7 +178,7 @@ impl Engine {
         .bind(scan_id)
         .bind(&target)
         .bind("running")
-        .bind(Utc::now())
+        .bind(OffsetDateTime::now_utc())
         .execute(&self.pool)
         .await
         .map_err(|error| StartScanError::Internal(error.into()))?;
@@ -244,7 +244,7 @@ impl Engine {
             WHERE id = $2 AND status = 'running'
             "#,
         )
-        .bind(Utc::now())
+        .bind(OffsetDateTime::now_utc())
         .bind(scan_id)
         .execute(&self.pool)
         .await
@@ -404,7 +404,7 @@ async fn finish_scan(
         "UPDATE scans SET status = $1, completed_at = $2 WHERE id = $3 AND status = 'running'",
     )
     .bind(status)
-    .bind(Utc::now())
+    .bind(OffsetDateTime::now_utc())
     .bind(scan_id)
     .execute(pool)
     .await?;
@@ -623,7 +623,7 @@ pub async fn reconcile_interrupted_scans(pool: &PgPool) -> anyhow::Result<u64> {
         WHERE status = 'running'
         "#,
     )
-    .bind(Utc::now())
+    .bind(OffsetDateTime::now_utc())
     .execute(pool)
     .await?;
 
@@ -633,7 +633,7 @@ pub async fn reconcile_interrupted_scans(pool: &PgPool) -> anyhow::Result<u64> {
 /// Delete scans (and their findings, via `ON DELETE CASCADE`) older than the
 /// retention window. Returns the number of scans removed.
 pub async fn purge_expired_scans(pool: &PgPool, retention_days: u64) -> anyhow::Result<u64> {
-    let cutoff = Utc::now() - chrono::Duration::days(retention_days as i64);
+    let cutoff = OffsetDateTime::now_utc() - TimeDuration::days(retention_days as i64);
     let result = crate::sqlx::query("DELETE FROM scans WHERE created_at < $1")
         .bind(cutoff)
         .execute(pool)
@@ -643,7 +643,7 @@ pub async fn purge_expired_scans(pool: &PgPool, retention_days: u64) -> anyhow::
 }
 
 pub async fn purge_expired_audit_events(pool: &PgPool, retention_days: u64) -> anyhow::Result<u64> {
-    let cutoff = Utc::now() - chrono::Duration::days(retention_days as i64);
+    let cutoff = OffsetDateTime::now_utc() - TimeDuration::days(retention_days as i64);
     let result = crate::sqlx::query("DELETE FROM audit_events WHERE occurred_at < $1")
         .bind(cutoff)
         .execute(pool)
@@ -1234,7 +1234,7 @@ mod tests {
                         finding_type: "test".to_string(),
                         data: serde_json::json!({ "index": index }),
                         severity: FindingSeverity::Info,
-                        created_at: Utc::now(),
+                        created_at: OffsetDateTime::now_utc(),
                     })
                     .await?;
             }

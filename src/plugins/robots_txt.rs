@@ -2,8 +2,8 @@ use super::{Plugin, TargetType};
 use crate::core::{MAX_BODY_SIZE, build_pinned_http_client, read_body_limited};
 use crate::models::{Finding, FindingSeverity};
 use async_trait::async_trait;
-use chrono::Utc;
 use std::time::Duration;
+use time::OffsetDateTime;
 use tokio::sync::mpsc;
 use tracing::info;
 use uuid::Uuid;
@@ -137,7 +137,7 @@ impl Plugin for RobotsTxtPlugin {
                 "total_rules": disallowed_paths.len(),
             }),
             severity,
-            created_at: Utc::now(),
+            created_at: OffsetDateTime::now_utc(),
         };
         let _ = out_chan.send(finding).await;
 

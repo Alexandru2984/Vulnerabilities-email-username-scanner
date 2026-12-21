@@ -2,10 +2,10 @@ use super::{Plugin, TargetType};
 use crate::core::{read_json_limited, validate_target};
 use crate::models::{Finding, FindingSeverity};
 use async_trait::async_trait;
-use chrono::Utc;
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::time::Duration;
+use time::OffsetDateTime;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 use uuid::Uuid;
@@ -87,7 +87,7 @@ impl Plugin for CrtShPlugin {
                 finding_type: "subdomain".to_string(),
                 data: serde_json::json!({ "subdomain": sub }),
                 severity: FindingSeverity::Info,
-                created_at: Utc::now(),
+                created_at: OffsetDateTime::now_utc(),
             };
 
             if out_chan.send(finding).await.is_err() {

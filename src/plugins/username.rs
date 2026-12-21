@@ -2,13 +2,13 @@ use super::{Plugin, TargetType};
 use crate::core::read_body_limited;
 use crate::models::{Finding, FindingSeverity};
 use async_trait::async_trait;
-use chrono::Utc;
 use futures::stream::{self, StreamExt};
 use reqwest::{Client, redirect::Policy};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
+use time::OffsetDateTime;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 use uuid::Uuid;
@@ -255,7 +255,7 @@ impl Plugin for UsernameFootprintPlugin {
                         "profile_url": url,
                     }),
                     severity: FindingSeverity::Info,
-                    created_at: Utc::now(),
+                    created_at: OffsetDateTime::now_utc(),
                 };
                 let _ = out_chan.send(finding).await;
             });
