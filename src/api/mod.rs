@@ -1,7 +1,8 @@
 mod rate_limit;
 
 use crate::core::{CancelScanError, Engine, ScanScope, StartScanError};
-use crate::models::{AuditEvent, Finding, Scan, ScanSummary};
+use crate::models::{AuditEvent, Finding, Scan, ScanProgress, ScanSummary};
+use crate::reports::{ExportFormat, render_export};
 use crate::sqlx::PgPool;
 use axum::{
     Json, Router,
@@ -9,8 +10,8 @@ use axum::{
     http::{
         HeaderMap, HeaderValue, StatusCode,
         header::{
-            CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HeaderName, REFERRER_POLICY,
-            STRICT_TRANSPORT_SECURITY, X_CONTENT_TYPE_OPTIONS, X_FRAME_OPTIONS,
+            CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HeaderName,
+            REFERRER_POLICY, STRICT_TRANSPORT_SECURITY, X_CONTENT_TYPE_OPTIONS, X_FRAME_OPTIONS,
         },
     },
     middleware::{self, Next},
@@ -133,6 +134,19 @@ struct AuditEventsQuery {
     limit: Option<u32>,
 }
 
+#[derive(Deserialize)]
+struct ExportQuery {
+    format: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ScanStatusResponse {
+    #[serde(flatten)]
+    scan: Scan,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    progress: Option<ScanProgress>,
+}
+
 #[derive(Serialize)]
 struct HealthResponse {
     status: String,
@@ -230,6 +244,7 @@ fn build_router(pool: PgPool, api_key: String, scan_scope: ScanScope, actor_id: 
         .route("/scans/{id}", get(get_scan_status).delete(delete_scan))
         .route("/scans/{id}/cancel", post(cancel_scan))
         .route("/scans/{id}/results", get(get_scan_results))
+        .route("/scans/{id}/export", get(export_scan))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             auth_middleware,
@@ -500,7 +515,9 @@ async fn security_headers_middleware(request: Request, next: Next) -> Response {
             CACHE_CONTROL,
             HeaderValue::from_static("no-store, private, max-age=0"),
         );
-        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        headers
+            .entry(CONTENT_TYPE)
+            .or_insert_with(|| HeaderValue::from_static("application/json"));
     } else {
         headers.insert(
             CONTENT_SECURITY_POLICY,
@@ -760,6 +777,7 @@ async fn delete_scan(
 
     match deleted_id {
         Ok(Some(_)) => {
+            state.engine.forget_scan_progress(id);
             state
                 .metrics
                 .scans_deleted_total
@@ -922,11 +940,11 @@ fn internal_error() -> (StatusCode, Json<ErrorResponse>) {
     )
 }
 
-/// Handler to get scan status
+/// Handler to get scan status and live/recent per-plugin progress
 async fn get_scan_status(
     State(state): State<Arc<AppState>>,
     Path(id): Path<Uuid>,
-) -> Result<Json<Scan>, (StatusCode, Json<ErrorResponse>)> {
+) -> Result<Json<ScanStatusResponse>, (StatusCode, Json<ErrorResponse>)> {
     let scan = crate::sqlx::query_as::<_, Scan>(
         r#"
         SELECT id, target, status, created_at, completed_at
@@ -948,7 +966,10 @@ async fn get_scan_status(
     })?;
 
     match scan {
-        Some(s) => Ok(Json(s)),
+        Some(scan) => {
+            let progress = state.engine.scan_progress(id).await;
+            Ok(Json(ScanStatusResponse { scan, progress }))
+        }
         None => Err((
             StatusCode::NOT_FOUND,
             Json(ErrorResponse {
@@ -956,6 +977,99 @@ async fn get_scan_status(
             }),
         )),
     }
+}
+
+/// Handler to export scan report in JSON, CSV, or SARIF 2.1.0 format
+async fn export_scan(
+    State(state): State<Arc<AppState>>,
+    Extension(request_id): Extension<RequestId>,
+    Path(id): Path<Uuid>,
+    Query(query): Query<ExportQuery>,
+) -> Result<Response, (StatusCode, Json<ErrorResponse>)> {
+    let format = match ExportFormat::parse(query.format.as_deref()) {
+        Ok(format) => format,
+        Err(message) => {
+            record_audit_event(&state, "scan.export", "denied", Some(id), &request_id).await;
+            return Err(bad_request(message.to_string()));
+        }
+    };
+
+    let scan = crate::sqlx::query_as::<_, Scan>(
+        r#"
+        SELECT id, target, status, created_at, completed_at
+        FROM scans
+        WHERE id = $1
+        "#,
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|e| {
+        error!("Database error fetching scan for export: {}", e);
+        internal_error()
+    })?;
+
+    let Some(scan) = scan else {
+        record_audit_event(&state, "scan.export", "denied", Some(id), &request_id).await;
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(ErrorResponse {
+                error: "Scan not found.".to_string(),
+            }),
+        ));
+    };
+
+    let mut findings = crate::sqlx::query_as::<_, Finding>(
+        r#"
+        SELECT id, scan_id, plugin_name, finding_type, data, severity, created_at
+        FROM findings
+        WHERE scan_id = $1
+        ORDER BY created_at DESC
+        LIMIT $2
+        "#,
+    )
+    .bind(id)
+    .bind(MAX_RESULTS_PER_RESPONSE + 1)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|e| {
+        error!("Database error fetching findings for export: {}", e);
+        internal_error()
+    })?;
+
+    let truncated = findings.len() > MAX_RESULTS_PER_RESPONSE as usize;
+    if truncated {
+        findings.truncate(MAX_RESULTS_PER_RESPONSE as usize);
+    }
+
+    let body = render_export(format, &scan, &findings, truncated).map_err(|e| {
+        error!("Failed to render scan export: {}", e);
+        internal_error()
+    })?;
+
+    record_audit_event(&state, "scan.export", "accepted", Some(id), &request_id).await;
+
+    let disposition = format!(
+        "attachment; filename=\"recon-scan-{}.{}\"",
+        scan.id,
+        format.file_extension()
+    );
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static(format.content_type()),
+    );
+    headers.insert(
+        CONTENT_DISPOSITION,
+        HeaderValue::from_str(&disposition).expect("UUID-based filename is a valid header value"),
+    );
+    headers.insert(
+        HeaderName::from_static(RESULTS_TRUNCATED_HEADER),
+        HeaderValue::from_static(if truncated { "true" } else { "false" }),
+    );
+
+    Ok((StatusCode::OK, headers, body).into_response())
 }
 
 /// Handler to get scan results
@@ -1345,6 +1459,139 @@ mod tests {
         .await;
 
         assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn export_route_rejects_unauthenticated_and_invalid_format() {
+        let scan_id = Uuid::new_v4();
+        let unauth = request_status(
+            Request::builder()
+                .uri(format!("/api/scans/{scan_id}/export?format=csv"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        let bad_format = request_status(
+            Request::builder()
+                .uri(format!("/api/scans/{scan_id}/export?format=invalid"))
+                .header("x-api-key", TEST_API_KEY)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(bad_format.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated PostgreSQL via TEST_DATABASE_URL"]
+    async fn postgres_scan_export_supports_json_csv_and_sarif() {
+        use axum::body::to_bytes;
+
+        let pool = crate::db::test_pool().await;
+        let scan_id = Uuid::new_v4();
+        crate::sqlx::query(
+            "INSERT INTO scans (id, target, status) VALUES ($1, 'example.com', 'completed')",
+        )
+        .bind(scan_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        crate::sqlx::query(
+            "INSERT INTO findings (id, scan_id, plugin_name, finding_type, data, severity) \
+             VALUES ($1, $2, 'security_headers', 'security_headers_audit', $3, 'high')",
+        )
+        .bind(Uuid::new_v4())
+        .bind(scan_id)
+        .bind(serde_json::json!({
+            "target": "example.com",
+            "score": "2/7",
+            "missing_headers": [{"header": "CSP"}]
+        }))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let app = build_router(
+            pool.clone(),
+            TEST_API_KEY.to_string(),
+            ScanScope::unrestricted(),
+            "test-key".to_string(),
+        );
+
+        for (fmt, expected_ct, expected_ext) in [
+            ("json", "application/json; charset=utf-8", ".json\""),
+            ("csv", "text/csv; charset=utf-8", ".csv\""),
+            (
+                "sarif",
+                "application/sarif+json; charset=utf-8",
+                ".sarif.json\"",
+            ),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/api/scans/{scan_id}/export?format={fmt}"))
+                        .header("x-api-key", TEST_API_KEY)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers().get(CONTENT_TYPE).unwrap(), expected_ct);
+            let disp = response
+                .headers()
+                .get(CONTENT_DISPOSITION)
+                .unwrap()
+                .to_str()
+                .unwrap();
+            assert!(
+                disp.ends_with(expected_ext),
+                "unexpected disposition: {disp}"
+            );
+            assert_eq!(
+                response.headers().get(RESULTS_TRUNCATED_HEADER).unwrap(),
+                "false"
+            );
+
+            let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+            match fmt {
+                "json" => {
+                    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                    assert_eq!(v["summary"]["high"], 1);
+                }
+                "csv" => {
+                    let text = String::from_utf8(bytes.to_vec()).unwrap();
+                    assert!(text.contains("security_headers"));
+                }
+                "sarif" => {
+                    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                    assert_eq!(v["version"], "2.1.0");
+                    assert_eq!(v["runs"][0]["results"][0]["level"], "error");
+                }
+                _ => unreachable!(),
+            }
+        }
+
+        let export_audits = crate::sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM audit_events \
+             WHERE scan_id = $1 AND event_type = 'scan.export' AND outcome = 'accepted'",
+        )
+        .bind(scan_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(export_audits, 3);
+
+        crate::sqlx::query("DELETE FROM scans WHERE id = $1")
+            .bind(scan_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
     }
 
     #[tokio::test]

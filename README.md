@@ -180,10 +180,11 @@ CARGO_TARGET_DIR=/tmp/recon-cargo-target cargo test --locked
 | `GET` | `/api/audit-events` | Yes | Get the latest credential-level audit events (maximum 100) |
 | `POST` | `/api/scan` | Yes | Start a new scan |
 | `GET` | `/api/scans` | Yes | List scan history with cursor pagination (maximum 50 rows) |
-| `GET` | `/api/scans/{id}` | Yes | Get scan status |
+| `GET` | `/api/scans/{id}` | Yes | Get scan status and live/recent per-plugin progress |
 | `DELETE` | `/api/scans/{id}` | Yes | Permanently delete a terminal scan; requires `X-Confirm-Scan-Delete: {id}` |
 | `POST` | `/api/scans/{id}/cancel` | Yes | Cancel a running scan and its plugin workers |
 | `GET` | `/api/scans/{id}/results` | Yes | Get latest scan findings, capped at 1000 rows |
+| `GET` | `/api/scans/{id}/export` | Yes | Export scan report (`?format=json\|csv\|sarif`, capped at 1000 rows) |
 
 Large result sets are capped to protect the API and dashboard. When the cap is hit,
 the response includes `x-results-truncated: true`.
