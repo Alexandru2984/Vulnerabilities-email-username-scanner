@@ -81,6 +81,15 @@ jobs:
       - name: Audit dependencies
         run: cargo audit
 
+      - name: Install cargo-deny
+        run: |
+          if ! command -v cargo-deny >/dev/null 2>&1; then
+            cargo install cargo-deny --version 0.22.3 --locked
+          fi
+
+      - name: Check dependency policies
+        run: cargo deny check
+
   docker:
     name: Docker checks
     runs-on: ubuntu-latest

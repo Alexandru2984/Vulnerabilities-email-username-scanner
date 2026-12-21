@@ -1,4 +1,4 @@
-.PHONY: fmt fmt-check clippy test test-postgres test-backup audit docker-config docker-build preflight check
+.PHONY: fmt fmt-check clippy test test-postgres test-backup audit deny docker-config docker-build preflight check
 
 fmt:
 	cargo fmt
@@ -20,6 +20,9 @@ test-backup:
 
 audit:
 	cargo audit
+
+deny:
+	cargo deny check
 
 docker-config:
 	docker compose --env-file .env.example config >/dev/null
