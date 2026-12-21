@@ -18,6 +18,10 @@ impl Plugin for TechStackPlugin {
         "tech_stack_detector"
     }
 
+    fn supports_target(&self, target_type: TargetType) -> bool {
+        matches!(target_type, TargetType::Domain | TargetType::Email)
+    }
+
     async fn run(
         &self,
         scan_id: Uuid,

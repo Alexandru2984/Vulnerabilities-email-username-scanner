@@ -55,6 +55,10 @@ impl Plugin for SecurityHeadersPlugin {
         "security_headers"
     }
 
+    fn supports_target(&self, target_type: TargetType) -> bool {
+        matches!(target_type, TargetType::Domain | TargetType::Email)
+    }
+
     async fn run(
         &self,
         scan_id: Uuid,
