@@ -36,6 +36,36 @@ pub enum ScanStatus {
     Cancelled,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum PluginRunStatus {
+    Running,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PluginProgress {
+    pub name: String,
+    pub status: PluginRunStatus,
+    pub findings_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub elapsed_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ScanProgress {
+    pub total_plugins: usize,
+    pub finished_plugins: usize,
+    pub completed_plugins: usize,
+    pub running_plugins: usize,
+    pub failed_plugins: usize,
+    pub percent: u8,
+    pub elapsed_seconds: u64,
+    pub plugins: Vec<PluginProgress>,
+}
+
 impl<'row> FromRow<'row, PgRow> for Scan {
     fn from_row(row: &'row PgRow) -> Result<Self, Error> {
         let raw_status: String = row.try_get("status")?;

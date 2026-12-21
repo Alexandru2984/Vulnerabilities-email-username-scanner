@@ -25,6 +25,10 @@ impl Plugin for EmailBreachPlugin {
         "email_breach_xon"
     }
 
+    fn supports_target(&self, target_type: TargetType) -> bool {
+        matches!(target_type, TargetType::Email)
+    }
+
     async fn run(
         &self,
         scan_id: Uuid,

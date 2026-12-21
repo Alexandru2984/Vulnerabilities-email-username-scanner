@@ -1,4 +1,4 @@
-use crate::models::Finding;
+use crate::models::{Finding, PluginProgress, PluginRunStatus, ScanProgress};
 use crate::plugins::{TargetType, get_all_plugins};
 use crate::sqlx::PgPool;
 use futures::StreamExt;
@@ -6,13 +6,13 @@ use ipnet::IpNet;
 use regex::Regex;
 use reqwest::{Client, redirect::Policy};
 use serde::de::DeserializeOwned;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{
-    Arc, LazyLock,
+    Arc, LazyLock, Mutex as StdMutex,
     atomic::{AtomicU64, Ordering},
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use time::{Duration as TimeDuration, OffsetDateTime};
 use tokio::sync::{Mutex, Semaphore, mpsc};
 use tokio::task::JoinSet;
@@ -108,6 +108,8 @@ const MAX_SCOPE_RULES: usize = 256;
 const MAX_SCOPE_CONFIG_LENGTH: usize = 16 * 1024;
 /// How often the background retention task sweeps for expired scans.
 const RETENTION_SWEEP_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+/// Maximum number of recently finished scan progress snapshots kept in memory.
+const MAX_RECENT_PROGRESS_ENTRIES: usize = 64;
 
 #[derive(Clone, Copy, Debug)]
 pub struct ScanLimits {
@@ -116,11 +118,132 @@ pub struct ScanLimits {
     pub max_username_sites: usize,
 }
 
+#[derive(Debug)]
+pub(crate) struct ScanProgressTracker {
+    started_at: Instant,
+    finished_at: Option<Instant>,
+    plugins: Vec<PluginProgress>,
+    plugin_index: HashMap<String, usize>,
+}
+
+impl ScanProgressTracker {
+    pub(crate) fn new(plugin_names: &[&str]) -> Self {
+        let mut plugins = Vec::with_capacity(plugin_names.len());
+        let mut plugin_index = HashMap::with_capacity(plugin_names.len());
+        for (idx, name) in plugin_names.iter().enumerate() {
+            plugin_index.insert((*name).to_string(), idx);
+            plugins.push(PluginProgress {
+                name: (*name).to_string(),
+                status: PluginRunStatus::Running,
+                findings_count: 0,
+                elapsed_ms: None,
+            });
+        }
+        Self {
+            started_at: Instant::now(),
+            finished_at: None,
+            plugins,
+            plugin_index,
+        }
+    }
+
+    fn record_finding(&mut self, plugin_name: &str) {
+        if let Some(&idx) = self.plugin_index.get(plugin_name) {
+            self.plugins[idx].findings_count += 1;
+        }
+    }
+
+    fn mark_plugin_finished(&mut self, plugin_name: &str, succeeded: bool, elapsed: Duration) {
+        if let Some(&idx) = self.plugin_index.get(plugin_name)
+            && self.plugins[idx].status == PluginRunStatus::Running
+        {
+            self.plugins[idx].status = if succeeded {
+                PluginRunStatus::Completed
+            } else {
+                PluginRunStatus::Failed
+            };
+            self.plugins[idx].elapsed_ms =
+                Some(elapsed.as_millis().min(u128::from(u64::MAX)) as u64);
+        }
+    }
+
+    fn mark_remaining(&mut self, status: PluginRunStatus) {
+        let now = Instant::now();
+        let elapsed_ms = now
+            .saturating_duration_since(self.started_at)
+            .as_millis()
+            .min(u128::from(u64::MAX)) as u64;
+        for plugin in &mut self.plugins {
+            if plugin.status == PluginRunStatus::Running {
+                plugin.status = status;
+                plugin.elapsed_ms.get_or_insert(elapsed_ms);
+            }
+        }
+        self.finished_at.get_or_insert(now);
+    }
+
+    fn finish(&mut self) {
+        self.finished_at.get_or_insert_with(Instant::now);
+    }
+
+    pub(crate) fn snapshot(&self) -> ScanProgress {
+        let total_plugins = self.plugins.len();
+        let mut completed_plugins = 0usize;
+        let mut running_plugins = 0usize;
+        let mut failed_plugins = 0usize;
+        let mut finished_plugins = 0usize;
+
+        for plugin in &self.plugins {
+            match plugin.status {
+                PluginRunStatus::Running => running_plugins += 1,
+                PluginRunStatus::Completed => {
+                    completed_plugins += 1;
+                    finished_plugins += 1;
+                }
+                PluginRunStatus::Failed => {
+                    failed_plugins += 1;
+                    finished_plugins += 1;
+                }
+                PluginRunStatus::Cancelled => {
+                    finished_plugins += 1;
+                }
+            }
+        }
+
+        let percent = (finished_plugins * 100)
+            .checked_div(total_plugins)
+            .unwrap_or(100) as u8;
+
+        let elapsed_seconds = self
+            .finished_at
+            .unwrap_or_else(Instant::now)
+            .saturating_duration_since(self.started_at)
+            .as_secs();
+
+        ScanProgress {
+            total_plugins,
+            finished_plugins,
+            completed_plugins,
+            running_plugins,
+            failed_plugins,
+            percent,
+            elapsed_seconds,
+            plugins: self.plugins.clone(),
+        }
+    }
+}
+
+struct ActiveScan {
+    cancellation: CancellationToken,
+    progress: Arc<StdMutex<ScanProgressTracker>>,
+}
+
 pub struct Engine {
     pool: PgPool,
     scan_slots: Arc<Semaphore>,
     scan_scope: ScanScope,
-    active_scans: Arc<Mutex<HashMap<Uuid, CancellationToken>>>,
+    active_scans: Arc<Mutex<HashMap<Uuid, ActiveScan>>>,
+    recent_progress: Arc<StdMutex<VecDeque<(Uuid, ScanProgress)>>>,
     scan_limits: ScanLimits,
     budget_exhaustions: Arc<AtomicU64>,
 }
@@ -137,6 +260,7 @@ impl Engine {
             scan_slots: Arc::new(Semaphore::new(max_concurrent_scans)),
             scan_scope,
             active_scans: Arc::new(Mutex::new(HashMap::new())),
+            recent_progress: Arc::new(StdMutex::new(VecDeque::new())),
             scan_limits,
             budget_exhaustions: Arc::new(AtomicU64::new(0)),
         }
@@ -185,17 +309,28 @@ impl Engine {
 
         info!(scan_id = %scan_id, "Started scan");
 
-        // Step 4: Register cancellation before spawning the worker. This avoids
-        // a race where a cancel request arrives before the worker is discoverable.
+        let target_type = classify_target(&target);
+        let plugins: Vec<_> = get_all_plugins(self.scan_limits.max_username_sites)
+            .into_iter()
+            .filter(|plugin| plugin.supports_target(target_type))
+            .collect();
+        let plugin_names: Vec<&str> = plugins.iter().map(|plugin| plugin.name()).collect();
+        let progress = Arc::new(StdMutex::new(ScanProgressTracker::new(&plugin_names)));
+
+        // Step 4: Register cancellation and live progress before spawning the worker.
         let cancellation = CancellationToken::new();
-        self.active_scans
-            .lock()
-            .await
-            .insert(scan_id, cancellation.clone());
+        self.active_scans.lock().await.insert(
+            scan_id,
+            ActiveScan {
+                cancellation: cancellation.clone(),
+                progress: progress.clone(),
+            },
+        );
 
         // Step 5: Spawn worker with global timeout
         let pool_clone = self.pool.clone();
         let active_scans = self.active_scans.clone();
+        let recent_progress = self.recent_progress.clone();
         let scan_limits = self.scan_limits;
         let budget_exhaustions = self.budget_exhaustions.clone();
         tokio::spawn(async move {
@@ -212,7 +347,8 @@ impl Engine {
                         pool_clone.clone(),
                         scan_limits,
                         budget_exhaustions.clone(),
-                        get_all_plugins(scan_limits.max_username_sites),
+                        plugins,
+                        progress.clone(),
                     ),
                 ) => match result {
                     Ok(PluginRunOutcome::Completed) => ScanWorkerOutcome::Completed,
@@ -226,6 +362,22 @@ impl Engine {
             if outcome == ScanWorkerOutcome::TimedOut {
                 budget_exhaustions.fetch_add(1, Ordering::Relaxed);
             }
+
+            let final_snapshot = {
+                let mut tracker = progress.lock().expect("progress tracker lock");
+                match outcome {
+                    ScanWorkerOutcome::Completed => tracker.finish(),
+                    ScanWorkerOutcome::FindingBudgetExhausted | ScanWorkerOutcome::Cancelled => {
+                        tracker.mark_remaining(PluginRunStatus::Cancelled);
+                    }
+                    ScanWorkerOutcome::TimedOut => {
+                        tracker.mark_remaining(PluginRunStatus::Failed);
+                    }
+                }
+                tracker.snapshot()
+            };
+            store_recent_progress(&recent_progress, scan_id, final_snapshot);
+
             if let Err(source) = finish_scan(&pool_clone, scan_id, outcome).await {
                 error!(error = ?source, scan_id = %scan_id, "Failed to persist scan outcome");
             }
@@ -264,12 +416,42 @@ impl Engine {
             };
         }
 
-        if let Some(cancellation) = self.active_scans.lock().await.remove(&scan_id) {
-            cancellation.cancel();
+        if let Some(active) = self.active_scans.lock().await.remove(&scan_id) {
+            let snapshot = {
+                let mut tracker = active.progress.lock().expect("progress tracker lock");
+                tracker.mark_remaining(PluginRunStatus::Cancelled);
+                tracker.snapshot()
+            };
+            store_recent_progress(&self.recent_progress, scan_id, snapshot);
+            active.cancellation.cancel();
         }
 
         info!(scan_id = %scan_id, "Scan cancellation accepted");
         Ok(())
+    }
+
+    pub async fn scan_progress(&self, scan_id: Uuid) -> Option<ScanProgress> {
+        if let Some(active) = self.active_scans.lock().await.get(&scan_id) {
+            return active
+                .progress
+                .lock()
+                .ok()
+                .map(|tracker| tracker.snapshot());
+        }
+
+        self.recent_progress.lock().ok().and_then(|entries| {
+            entries
+                .iter()
+                .rev()
+                .find(|(id, _)| *id == scan_id)
+                .map(|(_, progress)| progress.clone())
+        })
+    }
+
+    pub fn forget_scan_progress(&self, scan_id: Uuid) {
+        if let Ok(mut entries) = self.recent_progress.lock() {
+            entries.retain(|(id, _)| *id != scan_id);
+        }
     }
 
     pub async fn active_scan_count(&self) -> usize {
@@ -284,6 +466,7 @@ impl Engine {
         self.budget_exhaustions.load(Ordering::Relaxed)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run_plugins(
         scan_id: Uuid,
         target: String,
@@ -292,6 +475,7 @@ impl Engine {
         scan_limits: ScanLimits,
         budget_exhaustions: Arc<AtomicU64>,
         plugins: Vec<Box<dyn crate::plugins::Plugin>>,
+        progress: Arc<StdMutex<ScanProgressTracker>>,
     ) -> PluginRunOutcome {
         let (tx, mut rx) = mpsc::channel::<Finding>(100);
 
@@ -311,9 +495,12 @@ impl Engine {
             let target_clone = target_arc.clone();
             let scan_id_clone = scan_id;
             let ip_clone = resolved_ip;
+            let progress_clone = progress.clone();
+            let plugin_name = plugin.name();
 
             plugin_tasks.spawn(async move {
-                if let Err(e) = plugin
+                let plugin_started = Instant::now();
+                let succeeded = match plugin
                     .run(
                         scan_id_clone,
                         &target_clone,
@@ -323,7 +510,14 @@ impl Engine {
                     )
                     .await
                 {
-                    error!(plugin = plugin.name(), "Plugin failed: {}", e);
+                    Ok(()) => true,
+                    Err(e) => {
+                        error!(plugin = plugin_name, "Plugin failed: {}", e);
+                        false
+                    }
+                };
+                if let Ok(mut tracker) = progress_clone.lock() {
+                    tracker.mark_plugin_finished(plugin_name, succeeded, plugin_started.elapsed());
                 }
             });
         }
@@ -343,7 +537,14 @@ impl Engine {
                 );
                 plugin_tasks.abort_all();
                 while plugin_tasks.join_next().await.is_some() {}
+                if let Ok(mut tracker) = progress.lock() {
+                    tracker.mark_remaining(PluginRunStatus::Cancelled);
+                }
                 return PluginRunOutcome::FindingBudgetExhausted;
+            }
+
+            if let Ok(mut tracker) = progress.lock() {
+                tracker.record_finding(&finding.plugin_name);
             }
 
             let res = crate::sqlx::query(
@@ -376,6 +577,20 @@ impl Engine {
         }
 
         PluginRunOutcome::Completed
+    }
+}
+
+fn store_recent_progress(
+    cache: &StdMutex<VecDeque<(Uuid, ScanProgress)>>,
+    scan_id: Uuid,
+    progress: ScanProgress,
+) {
+    if let Ok(mut entries) = cache.lock() {
+        entries.retain(|(id, _)| *id != scan_id);
+        entries.push_back((scan_id, progress));
+        while entries.len() > MAX_RECENT_PROGRESS_ENTRIES {
+            entries.pop_front();
+        }
     }
 }
 
@@ -1276,6 +1491,9 @@ mod tests {
                 finding_count,
                 wait_after_sending: finding_count > limits.max_findings,
             };
+            let tracker = Arc::new(StdMutex::new(ScanProgressTracker::new(&[
+                "synthetic_budget_test",
+            ])));
             let outcome = tokio::time::timeout(
                 Duration::from_secs(5),
                 Engine::run_plugins(
@@ -1286,12 +1504,26 @@ mod tests {
                     limits,
                     counter.clone(),
                     vec![Box::new(plugin)],
+                    tracker.clone(),
                 ),
             )
             .await
             .expect("finding ingestion must finish and abort pending plugin work");
             assert_eq!(outcome, expected);
             assert!(dropped.load(Ordering::SeqCst));
+            let snapshot = tracker.lock().unwrap().snapshot();
+            assert_eq!(snapshot.total_plugins, 1);
+            assert_eq!(snapshot.finished_plugins, 1);
+            assert_eq!(snapshot.percent, 100);
+            assert_eq!(snapshot.plugins[0].findings_count, 2);
+            assert_eq!(
+                snapshot.plugins[0].status,
+                if expected == PluginRunOutcome::Completed {
+                    PluginRunStatus::Completed
+                } else {
+                    PluginRunStatus::Cancelled
+                }
+            );
             assert_eq!(
                 counter.load(Ordering::Relaxed),
                 u64::from(expected == PluginRunOutcome::FindingBudgetExhausted)
@@ -1412,6 +1644,57 @@ mod tests {
         assert!(budget.try_consume());
         assert!(!budget.try_consume());
         assert_eq!(budget.consumed, 2);
+    }
+
+    #[test]
+    fn progress_tracker_tracks_plugin_lifecycle_and_percentages() {
+        let mut tracker = ScanProgressTracker::new(&["dns_info", "http_probe", "port_scanner"]);
+        let initial = tracker.snapshot();
+        assert_eq!(initial.total_plugins, 3);
+        assert_eq!(initial.running_plugins, 3);
+        assert_eq!(initial.finished_plugins, 0);
+        assert_eq!(initial.percent, 0);
+
+        tracker.record_finding("dns_info");
+        tracker.record_finding("dns_info");
+        tracker.mark_plugin_finished("dns_info", true, Duration::from_millis(120));
+        tracker.mark_plugin_finished("http_probe", false, Duration::from_millis(250));
+        let mid = tracker.snapshot();
+        assert_eq!(mid.completed_plugins, 1);
+        assert_eq!(mid.failed_plugins, 1);
+        assert_eq!(mid.running_plugins, 1);
+        assert_eq!(mid.finished_plugins, 2);
+        assert_eq!(mid.percent, 66);
+        assert_eq!(mid.plugins[0].findings_count, 2);
+        assert_eq!(mid.plugins[0].elapsed_ms, Some(120));
+        assert_eq!(mid.plugins[1].status, PluginRunStatus::Failed);
+
+        tracker.mark_remaining(PluginRunStatus::Cancelled);
+        let done = tracker.snapshot();
+        assert_eq!(done.running_plugins, 0);
+        assert_eq!(done.finished_plugins, 3);
+        assert_eq!(done.percent, 100);
+        assert_eq!(done.plugins[2].status, PluginRunStatus::Cancelled);
+    }
+
+    #[test]
+    fn plugins_filter_by_target_type_accurately() {
+        let plugins = get_all_plugins(10);
+        let domain_count = plugins
+            .iter()
+            .filter(|p| p.supports_target(TargetType::Domain))
+            .count();
+        let email_count = plugins
+            .iter()
+            .filter(|p| p.supports_target(TargetType::Email))
+            .count();
+        let username_count = plugins
+            .iter()
+            .filter(|p| p.supports_target(TargetType::Username))
+            .count();
+        assert_eq!(domain_count, 9);
+        assert_eq!(email_count, 11);
+        assert_eq!(username_count, 1);
     }
 
     #[test]

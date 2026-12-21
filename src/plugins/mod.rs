@@ -27,6 +27,11 @@ pub trait Plugin: Send + Sync {
     /// Name of the plugin
     fn name(&self) -> &'static str;
 
+    /// Whether this plugin performs work for the classified target type.
+    fn supports_target(&self, _target_type: TargetType) -> bool {
+        true
+    }
+
     /// Runs the plugin against a target and streams findings to the channel.
     /// `resolved_ip` is the DNS-resolved IP from SSRF validation — plugins MUST use
     /// this IP for network connections instead of re-resolving the domain to prevent
