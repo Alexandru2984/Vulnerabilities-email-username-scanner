@@ -1,48 +1,66 @@
 document.addEventListener('DOMContentLoaded', () => {
     // ─── DOM Elements ───
     const $ = id => document.getElementById(id);
-    const apiKeyInput   = $('api-key-input');
-    const authForm      = $('auth-form');
-    const authBtn       = $('auth-btn');
-    const authError     = $('auth-error');
-    const authSection   = $('auth-section');
-    const scanSection   = $('scan-section');
-    const logoutBtn     = $('logout-btn');
-    const targetInput   = $('target');
-    const scanForm      = $('scan-form');
-    const targetError   = $('target-error');
-    const targetIcon    = $('target-icon');
-    const scopeStatus   = $('scope-status');
-    const scanBtn       = $('scan-btn');
-    const cancelScanBtn = $('cancel-scan-btn');
-    const deleteScanBtn = $('delete-scan-btn');
-    const historyList   = $('history-list');
-    const historyMessage = $('history-message');
-    const historyRefresh = $('history-refresh');
-    const historyMore   = $('history-more');
-    const statusContainer = $('status-container');
-    const statusText    = $('scan-status');
-    const statusBadge   = $('status-badge');
-    const scanTargetDisplay = $('scan-target-display');
-    const progressFill  = $('progress-fill');
-    const progressBar   = $('progress-bar');
-    const resultsContainer = $('results-container');
-    const resultsGrid   = $('results-grid');
-    const resultsNote   = $('results-note');
-    const resultsEmpty  = $('results-empty');
-    const filterSeverity = $('filter-severity');
-    const filterPlugin  = $('filter-plugin');
-    const statTotal     = $('stat-total');
-    const statCritical  = $('stat-critical');
-    const statHigh      = $('stat-high');
-    const statMedium    = $('stat-medium');
-    const statInfo      = $('stat-info');
+    const apiKeyInput        = $('api-key-input');
+    const authForm           = $('auth-form');
+    const authBtn            = $('auth-btn');
+    const authError          = $('auth-error');
+    const authSection        = $('auth-section');
+    const scanSection        = $('scan-section');
+    const logoutBtn          = $('logout-btn');
+    const targetInput        = $('target');
+    const scanForm           = $('scan-form');
+    const targetError        = $('target-error');
+    const targetIcon         = $('target-icon');
+    const scopeStatus        = $('scope-status');
+    const scanBtn            = $('scan-btn');
+    const cancelScanBtn      = $('cancel-scan-btn');
+    const deleteScanBtn      = $('delete-scan-btn');
+    const historyList        = $('history-list');
+    const historyMessage     = $('history-message');
+    const historyRefresh     = $('history-refresh');
+    const historyMore        = $('history-more');
+    const statusContainer    = $('status-container');
+    const statusText         = $('scan-status');
+    const statusBadge        = $('status-badge');
+    const scanTargetDisplay  = $('scan-target-display');
+    const scanProgress       = $('scan-progress');
+    const progressSummary    = $('progress-summary');
+    const progressElapsed    = $('progress-elapsed');
+    const pluginProgressList = $('plugin-progress-list');
+    const resultsContainer   = $('results-container');
+    const resultsGrid        = $('results-grid');
+    const resultsNote        = $('results-note');
+    const resultsCount       = $('results-count');
+    const resultsEmpty       = $('results-empty');
+    const filterSearch       = $('filter-search');
+    const filterSeverity     = $('filter-severity');
+    const filterPlugin       = $('filter-plugin');
+    const sortFindings       = $('sort-findings');
+    const clearFiltersBtn    = $('clear-filters-btn');
+    const exportButtons      = [...document.querySelectorAll('.export-btn')];
+    const statTotal          = $('stat-total');
+    const statCritical       = $('stat-critical');
+    const statHigh           = $('stat-high');
+    const statMedium         = $('stat-medium');
+    const statInfo           = $('stat-info');
 
     let currentScanId = null;
     let pollTimer = null;
+    let elapsedTimer = null;
+    let scanStartedAtMs = null;
     let allFindings = [];
     let historyCursor = null;
     let historyLoading = false;
+
+    const SEVERITY_RANK = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
+
+    // ─── Plugin Icons ───
+    const pluginIcons = {
+        dns_info: '🔍', subdomain_crtsh: '🌐', http_probe: '📡', email_breach_xon: '💀',
+        username_footprint: '👤', port_scanner: '🔌', ip_info: '📍', tech_stack_detector: '⚙️',
+        sensitive_files_fuzzer: '📂', security_headers: '🛡️', robots_txt: '🤖',
+    };
 
     // ─── Check existing session ───
     const storedApiKey = sessionStorage.getItem('api_key');
@@ -99,9 +117,13 @@ document.addEventListener('DOMContentLoaded', () => {
     logoutBtn.addEventListener('click', () => {
         sessionStorage.removeItem('api_key');
         stopPolling();
+        stopElapsedTicker();
         currentScanId = null;
         historyCursor = null;
+        allFindings = [];
         historyList.replaceChildren();
+        pluginProgressList.replaceChildren();
+        pluginProgressList.classList.add('hidden');
         cancelScanBtn.classList.add('hidden');
         deleteScanBtn.classList.add('hidden');
         authSection.classList.remove('hidden');
@@ -160,6 +182,45 @@ document.addEventListener('DOMContentLoaded', () => {
         return { 'X-API-Key': sessionStorage.getItem('api_key') || '', 'Content-Type': 'application/json' };
     }
 
+    function resetFilters() {
+        filterSearch.value = '';
+        filterSeverity.value = 'all';
+        filterPlugin.value = 'all';
+        sortFindings.value = 'newest';
+        clearFiltersBtn.classList.add('hidden');
+    }
+
+    function formatElapsed(totalSeconds) {
+        const secs = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+        const mins = Math.floor(secs / 60);
+        const rem = secs % 60;
+        return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+    }
+
+    function formatPluginDuration(ms) {
+        if (typeof ms !== 'number' || Number.isNaN(ms)) return '';
+        if (ms < 1000) return `${Math.round(ms)}ms`;
+        return `${(ms / 1000).toFixed(1)}s`;
+    }
+
+    function startElapsedTicker(startedAtMs) {
+        stopElapsedTicker();
+        scanStartedAtMs = startedAtMs;
+        const tick = () => {
+            if (scanStartedAtMs == null) return;
+            const secs = Math.max(0, Math.floor((Date.now() - scanStartedAtMs) / 1000));
+            progressElapsed.textContent = `Elapsed ${formatElapsed(secs)}`;
+        };
+        tick();
+        elapsedTimer = setInterval(tick, 1000);
+    }
+
+    function stopElapsedTicker() {
+        if (elapsedTimer) clearInterval(elapsedTimer);
+        elapsedTimer = null;
+        scanStartedAtMs = null;
+    }
+
     // ─── Scan ───
     scanForm.addEventListener('submit', async event => {
         event.preventDefault();
@@ -173,26 +234,34 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         stopPolling();
+        stopElapsedTicker();
         currentScanId = null;
         targetInput.removeAttribute('aria-invalid');
         targetError.classList.add('hidden');
+        resetFilters();
 
         scanBtn.disabled = true;
         scanForm.setAttribute('aria-busy', 'true');
         scanBtn.querySelector('.btn-text').textContent = 'Scanning...';
         scanBtn.querySelector('.btn-loader').classList.remove('hidden');
         allFindings = [];
-        resultsGrid.innerHTML = '';
+        resultsGrid.replaceChildren();
         resultsEmpty.classList.add('hidden');
         resultsNote.classList.add('hidden');
+        resultsCount.textContent = '';
         resultsContainer.classList.add('hidden');
         deleteScanBtn.classList.add('hidden');
         statusContainer.classList.remove('hidden');
         statusText.textContent = 'Initializing...';
         statusBadge.querySelector('.pulse-dot').className = 'pulse-dot';
         scanTargetDisplay.textContent = target;
-        progressFill.className = 'progress-fill active';
-        progressBar.setAttribute('aria-valuetext', 'Scan is initializing');
+        scanProgress.className = 'scan-progress';
+        scanProgress.value = 0;
+        scanProgress.setAttribute('aria-valuetext', 'Scan is initializing');
+        progressSummary.textContent = 'Starting scan plugins…';
+        progressElapsed.textContent = 'Elapsed 00:00';
+        pluginProgressList.replaceChildren();
+        pluginProgressList.classList.add('hidden');
         statTotal.textContent = statCritical.textContent = statHigh.textContent = statMedium.textContent = statInfo.textContent = '0';
 
         try {
@@ -205,13 +274,16 @@ document.addEventListener('DOMContentLoaded', () => {
             const data = await res.json();
             currentScanId = data.scan_id;
             cancelScanBtn.classList.remove('hidden');
+            startElapsedTicker(Date.now());
             void loadHistory(true);
             schedulePoll(0);
         } catch (error) {
             statusText.textContent = error.message;
             statusBadge.querySelector('.pulse-dot').className = 'pulse-dot failed';
-            progressFill.className = 'progress-fill';
-            progressBar.setAttribute('aria-valuetext', `Scan failed: ${error.message}`);
+            scanProgress.className = 'scan-progress failed';
+            scanProgress.value = 0;
+            scanProgress.setAttribute('aria-valuetext', `Scan failed: ${error.message}`);
+            progressSummary.textContent = 'Scan could not start.';
             cancelScanBtn.classList.add('hidden');
             resetScanBtn();
         }
@@ -234,6 +306,98 @@ document.addEventListener('DOMContentLoaded', () => {
         pollTimer = setTimeout(pollStatus, delay);
     }
 
+    function renderProgress(scanData, status) {
+        const progress = scanData.progress || null;
+        const createdMs = Date.parse(scanData.created_at);
+        const completedMs = scanData.completed_at ? Date.parse(scanData.completed_at) : NaN;
+
+        if (status === 'running') {
+            if (elapsedTimer == null) {
+                const startMs = Number.isNaN(createdMs)
+                    ? Date.now() - ((progress && progress.elapsed_seconds ? progress.elapsed_seconds : 0) * 1000)
+                    : createdMs;
+                startElapsedTicker(startMs);
+            }
+        } else {
+            stopElapsedTicker();
+            if (progress && typeof progress.elapsed_seconds === 'number') {
+                progressElapsed.textContent = `Duration ${formatElapsed(progress.elapsed_seconds)}`;
+            } else if (!Number.isNaN(createdMs) && !Number.isNaN(completedMs)) {
+                const secs = Math.max(0, Math.round((completedMs - createdMs) / 1000));
+                progressElapsed.textContent = `Duration ${formatElapsed(secs)}`;
+            } else {
+                progressElapsed.textContent = '';
+            }
+        }
+
+        if (status === 'failed') {
+            scanProgress.className = 'scan-progress failed';
+        } else if (status === 'partial' || status === 'cancelled') {
+            scanProgress.className = 'scan-progress stopped';
+        } else {
+            scanProgress.className = 'scan-progress';
+        }
+
+        if (progress && Array.isArray(progress.plugins)) {
+            const total = Number(progress.total_plugins) || 0;
+            const finished = Number(progress.finished_plugins) || 0;
+            const failed = Number(progress.failed_plugins) || 0;
+            const pct = status === 'completed'
+                ? 100
+                : Math.min(100, Math.max(0, Number(progress.percent) || 0));
+
+            scanProgress.value = pct;
+            const failNote = failed > 0 ? ` · ${failed} failed` : '';
+            const summaryText = `${finished} / ${total} plugins finished (${pct}%)${failNote}`;
+            progressSummary.textContent = summaryText;
+            scanProgress.setAttribute('aria-valuetext', `${status}: ${summaryText}`);
+
+            pluginProgressList.replaceChildren();
+            progress.plugins.forEach(plugin => {
+                const chip = document.createElement('div');
+                const safePluginStatus = ['running', 'completed', 'failed', 'cancelled'].includes(plugin.status)
+                    ? plugin.status
+                    : 'running';
+                chip.className = `plugin-chip plugin-chip-${safePluginStatus}`;
+
+                const main = document.createElement('span');
+                main.className = 'plugin-chip-main';
+
+                const dot = document.createElement('span');
+                dot.className = 'plugin-chip-dot';
+                dot.setAttribute('aria-hidden', 'true');
+
+                const name = document.createElement('span');
+                name.className = 'plugin-chip-name';
+                name.textContent = plugin.name || 'plugin';
+                name.title = `${plugin.name} (${safePluginStatus})`;
+
+                main.append(dot, name);
+
+                const meta = document.createElement('span');
+                meta.className = 'plugin-chip-meta';
+                const parts = [];
+                if (Number(plugin.findings_count) > 0) parts.push(`${plugin.findings_count}f`);
+                const dur = formatPluginDuration(plugin.elapsed_ms);
+                if (dur) parts.push(dur);
+                if (parts.length === 0) parts.push(safePluginStatus);
+                meta.textContent = parts.join(' · ');
+
+                chip.append(main, meta);
+                pluginProgressList.appendChild(chip);
+            });
+            pluginProgressList.classList.toggle('hidden', progress.plugins.length === 0);
+        } else {
+            pluginProgressList.replaceChildren();
+            pluginProgressList.classList.add('hidden');
+            scanProgress.value = status === 'running' ? 0 : 100;
+            progressSummary.textContent = status === 'running'
+                ? 'Scan running…'
+                : `Status: ${status || 'unknown'}`;
+            scanProgress.setAttribute('aria-valuetext', `Scan status: ${status || 'unknown'}`);
+        }
+    }
+
     async function pollStatus() {
         if (!currentScanId) return;
         let shouldContinue = true;
@@ -246,10 +410,12 @@ document.addEventListener('DOMContentLoaded', () => {
             if (sRes.status === 404) {
                 shouldContinue = false;
                 stopPolling();
+                stopElapsedTicker();
                 cancelScanBtn.classList.add('hidden');
                 deleteScanBtn.classList.add('hidden');
                 statusText.textContent = 'not found';
-                progressBar.setAttribute('aria-valuetext', 'Scan no longer exists');
+                progressSummary.textContent = 'Scan no longer exists.';
+                scanProgress.setAttribute('aria-valuetext', 'Scan no longer exists');
                 void loadHistory(true);
                 return;
             }
@@ -257,7 +423,11 @@ document.addEventListener('DOMContentLoaded', () => {
             const sData = await sRes.json();
             const status = (sData.status || '').toLowerCase();
             statusText.textContent = status === 'partial' ? 'partial — finding limit reached' : status;
-            progressBar.setAttribute('aria-valuetext', `Scan status: ${status || 'unknown'}`);
+            statusBadge.querySelector('.pulse-dot').className = status === 'running'
+                ? 'pulse-dot'
+                : `pulse-dot ${status}`;
+
+            renderProgress(sData, status);
 
             cancelScanBtn.classList.toggle('hidden', status !== 'running');
             deleteScanBtn.classList.toggle('hidden', !['completed', 'partial', 'failed', 'cancelled'].includes(status));
@@ -265,10 +435,6 @@ document.addEventListener('DOMContentLoaded', () => {
             if (['completed', 'partial', 'failed', 'cancelled'].includes(status)) {
                 shouldContinue = false;
                 stopPolling();
-                progressFill.className = status === 'completed'
-                    ? 'progress-fill done'
-                    : 'progress-fill stopped';
-                statusBadge.querySelector('.pulse-dot').className = `pulse-dot ${status}`;
                 resetScanBtn();
                 void loadHistory(true);
             }
@@ -288,7 +454,7 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         } catch (e) {
             statusText.textContent = 'Connection interrupted — retrying';
-            progressBar.setAttribute('aria-valuetext', 'Connection interrupted; retrying');
+            scanProgress.setAttribute('aria-valuetext', 'Connection interrupted; retrying');
             console.error(e);
         } finally {
             if (shouldContinue && currentScanId) schedulePoll();
@@ -311,9 +477,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 throw new Error(body.error || 'Cancellation failed.');
             }
             stopPolling();
+            stopElapsedTicker();
             statusText.textContent = 'cancelled';
-            progressFill.className = 'progress-fill stopped';
-            progressBar.setAttribute('aria-valuetext', 'Scan status: cancelled');
+            scanProgress.className = 'scan-progress stopped';
+            scanProgress.setAttribute('aria-valuetext', 'Scan status: cancelled');
             statusBadge.querySelector('.pulse-dot').className = 'pulse-dot cancelled';
             cancelScanBtn.classList.add('hidden');
             deleteScanBtn.classList.remove('hidden');
@@ -354,11 +521,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
             if (currentScanId === scanId) {
                 stopPolling();
+                stopElapsedTicker();
                 currentScanId = null;
                 allFindings = [];
                 statusContainer.classList.add('hidden');
                 resultsContainer.classList.add('hidden');
                 resultsGrid.replaceChildren();
+                pluginProgressList.replaceChildren();
+                pluginProgressList.classList.add('hidden');
                 cancelScanBtn.classList.add('hidden');
                 deleteScanBtn.classList.add('hidden');
                 scanTargetDisplay.textContent = '';
@@ -373,6 +543,51 @@ document.addEventListener('DOMContentLoaded', () => {
             deleteScanBtn.textContent = 'Delete scan data';
         }
     });
+
+    // ─── Exports ───
+    exportButtons.forEach(btn => {
+        btn.addEventListener('click', () => {
+            const fmt = btn.dataset.exportFormat;
+            if (fmt) void exportReport(fmt, btn);
+        });
+    });
+
+    async function exportReport(format, button) {
+        if (!currentScanId || button.disabled) return;
+        const originalLabel = button.textContent;
+        exportButtons.forEach(b => { b.disabled = true; });
+        button.textContent = 'Exporting…';
+
+        try {
+            const url = `/api/scans/${encodeURIComponent(currentScanId)}/export?format=${encodeURIComponent(format)}`;
+            const res = await fetch(url, {
+                headers: { 'X-API-Key': sessionStorage.getItem('api_key') || '' }
+            });
+            if (res.status === 401) return location.reload();
+            if (!res.ok) {
+                const err = await res.json().catch(() => ({ error: 'Export failed.' }));
+                throw new Error(err.error || 'Export failed.');
+            }
+
+            const blob = await res.blob();
+            const ext = format === 'sarif' ? 'sarif.json' : format;
+            const filename = `recon-scan-${currentScanId}.${ext}`;
+            const objectUrl = URL.createObjectURL(blob);
+            const anchor = document.createElement('a');
+            anchor.href = objectUrl;
+            anchor.download = filename;
+            document.body.appendChild(anchor);
+            anchor.click();
+            anchor.remove();
+            setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+        } catch (error) {
+            resultsNote.textContent = error.message;
+            resultsNote.classList.remove('hidden');
+        } finally {
+            button.textContent = originalLabel;
+            exportButtons.forEach(b => { b.disabled = false; });
+        }
+    }
 
     historyRefresh.addEventListener('click', () => void loadHistory(true));
     historyMore.addEventListener('click', () => void loadHistory(false));
@@ -447,21 +662,20 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function openHistoricalScan(scan) {
         stopPolling();
+        stopElapsedTicker();
         currentScanId = scan.id;
         allFindings = [];
+        resetFilters();
         resultsGrid.replaceChildren();
         resultsContainer.classList.add('hidden');
         statusContainer.classList.remove('hidden');
         scanTargetDisplay.textContent = scan.target || '';
         const status = String(scan.status || '').toLowerCase();
         statusText.textContent = status === 'partial' ? 'partial — finding limit reached' : status || 'loading';
-        statusBadge.querySelector('.pulse-dot').className = `pulse-dot ${status}`;
-        progressFill.className = status === 'completed'
-            ? 'progress-fill done'
-            : status === 'running'
-                ? 'progress-fill active'
-                : 'progress-fill stopped';
-        progressBar.setAttribute('aria-valuetext', `Scan status: ${status || 'loading'}`);
+        statusBadge.querySelector('.pulse-dot').className = status === 'running'
+            ? 'pulse-dot'
+            : `pulse-dot ${status}`;
+        renderProgress(scan, status);
         cancelScanBtn.classList.toggle('hidden', status !== 'running');
         deleteScanBtn.classList.toggle('hidden', !['completed', 'partial', 'failed', 'cancelled'].includes(status));
         resetScanBtn();
@@ -483,36 +697,84 @@ document.addEventListener('DOMContentLoaded', () => {
         return ['critical', 'high', 'medium', 'low', 'info'].includes(severity) ? severity : 'info';
     }
 
-    // ─── Filters ───
+    // ─── Filters, Search & Sort ───
     function updatePluginFilter() {
         const plugins = [...new Set(allFindings.map(f => f.plugin_name))].sort();
         const current = filterPlugin.value;
-        filterPlugin.innerHTML = '<option value="all">All Plugins</option>';
+        filterPlugin.replaceChildren();
+        const allOpt = document.createElement('option');
+        allOpt.value = 'all';
+        allOpt.textContent = 'All Plugins';
+        filterPlugin.appendChild(allOpt);
         plugins.forEach(p => {
             const opt = document.createElement('option');
             opt.value = p;
             opt.textContent = p;
             filterPlugin.appendChild(opt);
         });
-        filterPlugin.value = current;
+        filterPlugin.value = plugins.includes(current) ? current : 'all';
     }
 
+    filterSearch.addEventListener('input', renderFindings);
     filterSeverity.addEventListener('change', renderFindings);
     filterPlugin.addEventListener('change', renderFindings);
+    sortFindings.addEventListener('change', renderFindings);
+    clearFiltersBtn.addEventListener('click', () => {
+        resetFilters();
+        renderFindings();
+    });
+
+    function findingMatchesQuery(finding, needle) {
+        if (!needle) return true;
+        const haystack = [
+            finding.plugin_name || '',
+            finding.finding_type || '',
+            sev(finding),
+            JSON.stringify(finding.data || {}),
+        ].join(' ').toLowerCase();
+        return haystack.includes(needle);
+    }
 
     // ─── Render Findings ───
     function renderFindings() {
         resultsContainer.classList.remove('hidden');
-        resultsGrid.innerHTML = '';
+        resultsGrid.replaceChildren();
 
+        const query = filterSearch.value.trim().toLowerCase();
         const sevFilter = filterSeverity.value;
         const plugFilter = filterPlugin.value;
+        const sortBy = sortFindings.value;
+
+        const hasActiveFilter = query !== '' || sevFilter !== 'all' || plugFilter !== 'all';
+        clearFiltersBtn.classList.toggle('hidden', !hasActiveFilter);
 
         const filtered = allFindings.filter(f => {
             if (sevFilter !== 'all' && sev(f) !== sevFilter) return false;
             if (plugFilter !== 'all' && f.plugin_name !== plugFilter) return false;
+            if (!findingMatchesQuery(f, query)) return false;
             return true;
         });
+
+        filtered.sort((a, b) => {
+            if (sortBy === 'severity') {
+                const diff = (SEVERITY_RANK[sev(a)] ?? 4) - (SEVERITY_RANK[sev(b)] ?? 4);
+                if (diff !== 0) return diff;
+            } else if (sortBy === 'plugin') {
+                const cmp = String(a.plugin_name || '').localeCompare(String(b.plugin_name || ''));
+                if (cmp !== 0) return cmp;
+                const diff = (SEVERITY_RANK[sev(a)] ?? 4) - (SEVERITY_RANK[sev(b)] ?? 4);
+                if (diff !== 0) return diff;
+            }
+            return Date.parse(b.created_at || 0) - Date.parse(a.created_at || 0);
+        });
+
+        if (allFindings.length === 0) {
+            resultsCount.textContent = '0 findings';
+        } else if (hasActiveFilter) {
+            resultsCount.textContent = `Showing ${filtered.length} of ${allFindings.length} findings`;
+        } else {
+            resultsCount.textContent = `${allFindings.length} finding${allFindings.length === 1 ? '' : 's'}`;
+        }
 
         resultsEmpty.textContent = allFindings.length === 0
             ? 'No findings have been reported yet.'
@@ -520,13 +782,6 @@ document.addEventListener('DOMContentLoaded', () => {
         resultsEmpty.classList.toggle('hidden', filtered.length !== 0);
         filtered.forEach(f => resultsGrid.appendChild(createFindingCard(f)));
     }
-
-    // ─── Plugin Icons ───
-    const pluginIcons = {
-        dns_info: '🔍', subdomain_crtsh: '🌐', http_probe: '📡', email_breach_xon: '💀',
-        username_footprint: '👤', port_scanner: '🔌', ip_info: '📍', tech_stack_detector: '⚙️',
-        sensitive_files_fuzzer: '📂', security_headers: '🛡️', robots_txt: '🤖',
-    };
 
     function createFindingCard(f) {
         const card = document.createElement('article');
