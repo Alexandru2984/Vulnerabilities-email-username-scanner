@@ -1,6 +1,6 @@
 use crate::sqlx::{Error, FromRow, Row, postgres::PgRow};
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -8,8 +8,10 @@ pub struct Scan {
     pub id: Uuid,
     pub target: String,
     pub status: ScanStatus,
-    pub created_at: DateTime<Utc>,
-    pub completed_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub completed_at: Option<OffsetDateTime>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -17,8 +19,10 @@ pub struct ScanSummary {
     pub id: Uuid,
     pub target: String,
     pub status: ScanStatus,
-    pub created_at: DateTime<Utc>,
-    pub completed_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub completed_at: Option<OffsetDateTime>,
     pub finding_count: i64,
 }
 
@@ -76,4 +80,31 @@ fn invalid_enum_value(kind: &str, value: &str) -> Error {
         )
         .into(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use time::format_description::well_known::Rfc3339;
+
+    #[test]
+    fn scan_timestamps_serialize_as_rfc3339() {
+        let created_at = OffsetDateTime::parse("2026-12-21T10:15:30.5Z", &Rfc3339).unwrap();
+        let completed_at = OffsetDateTime::parse("2026-12-21T10:16:00Z", &Rfc3339).unwrap();
+        let scan = Scan {
+            id: Uuid::new_v4(),
+            target: "example.com".to_string(),
+            status: ScanStatus::Completed,
+            created_at,
+            completed_at: Some(completed_at),
+        };
+
+        let value = serde_json::to_value(&scan).unwrap();
+        assert_eq!(value["created_at"], "2026-12-21T10:15:30.5Z");
+        assert_eq!(value["completed_at"], "2026-12-21T10:16:00Z");
+
+        let roundtrip: Scan = serde_json::from_value(value).unwrap();
+        assert_eq!(roundtrip.created_at, created_at);
+        assert_eq!(roundtrip.completed_at, Some(completed_at));
+    }
 }

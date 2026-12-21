@@ -2,10 +2,10 @@ use super::{Plugin, TargetType};
 use crate::core::read_json_limited;
 use crate::models::{Finding, FindingSeverity};
 use async_trait::async_trait;
-use chrono::Utc;
 use reqwest::{Client, redirect::Policy};
 use serde::Deserialize;
 use std::time::Duration;
+use time::OffsetDateTime;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 use uuid::Uuid;
@@ -84,7 +84,7 @@ impl Plugin for EmailBreachPlugin {
                         "source": "XposedOrNot",
                     }),
                     severity: FindingSeverity::High,
-                    created_at: Utc::now(),
+                    created_at: OffsetDateTime::now_utc(),
                 };
                 let _ = out_chan.send(finding).await;
             }

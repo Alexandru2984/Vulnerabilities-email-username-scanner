@@ -2,8 +2,8 @@ use super::{Plugin, TargetType};
 use crate::core::{build_pinned_http_client, read_body_limited};
 use crate::models::{Finding, FindingSeverity};
 use async_trait::async_trait;
-use chrono::Utc;
 use std::time::Duration;
+use time::OffsetDateTime;
 use tokio::sync::mpsc;
 use tracing::info;
 use uuid::Uuid;
@@ -102,7 +102,7 @@ impl Plugin for HttpPlugin {
                         "title": title.trim(),
                     }),
                     severity: FindingSeverity::Info,
-                    created_at: Utc::now(),
+                    created_at: OffsetDateTime::now_utc(),
                 };
 
                 let _ = out_chan.send(finding).await;
