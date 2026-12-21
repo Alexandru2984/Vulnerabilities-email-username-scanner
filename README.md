@@ -136,11 +136,13 @@ make test-backup
 docker compose --env-file .env.example config
 ```
 
-CI additionally pins every third-party action to a commit SHA, scans repository
-secrets/misconfiguration and HIGH/CRITICAL runtime-image vulnerabilities with
-Trivy, and publishes a CycloneDX SBOM artifact. A weekly scheduled run catches
-advisories that appear without a source change. CI also starts the final runtime
-image against a disposable PostgreSQL instance and checks application readiness.
+CI additionally pins every third-party action to a commit SHA, checks dependency
+advisories, yanked crates, licenses, and sources with `cargo-audit` and
+`cargo-deny` (`deny.toml`), scans repository secrets/misconfiguration and
+HIGH/CRITICAL runtime-image vulnerabilities with Trivy, and publishes a
+CycloneDX SBOM artifact. A weekly scheduled run catches advisories that appear
+without a source change. CI also starts the final runtime image against a
+disposable PostgreSQL instance and checks application readiness.
 
 `make test-postgres` starts a disposable, resource-limited PostgreSQL container
 with an in-memory data directory. Synthetic plugins verify exact finding caps,

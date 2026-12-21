@@ -22,4 +22,5 @@ cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 cargo audit
+cargo deny check
 docker compose --env-file .env.example config >/dev/null
