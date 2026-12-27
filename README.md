@@ -155,9 +155,11 @@ fall back to the production `DATABASE_URL`.
 checking the upload allowlist, checksums, remote overwrite rejection, stale
 archives, and success-marker behavior. It does not contact cloud storage.
 
-The production stage uses a pinned distroless non-root image with glibc, CA
-certificates, and Rust's unwind library. HTTPS uses Rustls, so unused OpenSSL and
-compression libraries are excluded from the runtime. Its healthcheck is
+The production stage uses a digest-pinned Chainguard glibc-dynamic non-root
+image with glibc, CA certificates, and Rust's unwind library. Verify the
+publisher signature and signed SBOM before changing the runtime digest. HTTPS
+uses Rustls, so unused OpenSSL and compression libraries are excluded from the
+runtime. Its healthcheck is
 implemented by the application binary, so the runtime contains no shell, package
 manager, `curl`, login tools, or other general-purpose administration utilities.
 
