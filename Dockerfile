@@ -24,16 +24,10 @@ RUN --mount=type=cache,id=recon-cargo-registry,target=/usr/local/cargo/registry,
     cargo build --locked --release && \
     install -m 0755 target/release/antigravity_loose /tmp/recon-agent
 
-# Source Rust's unwind library and its package metadata from the matching
-# distroless release, without importing C++ or OpenSSL runtime dependencies.
-FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd AS runtime-libs
-
-# Reqwest uses Rustls and SQLx has TLS disabled for the private database network.
-# Keep glibc and CA certificates, without unused OpenSSL, zlib, or zstd libraries.
-FROM gcr.io/distroless/base-nossl-debian13:nonroot@sha256:a6d287ece9070d33e24682f426e24c95f3ee30ca5a5ffc0826d6be87aba0441b
-
-COPY --from=runtime-libs /usr/lib/*-linux-gnu/libgcc_s.so.1 /usr/lib/
-COPY --from=runtime-libs /var/lib/dpkg/status.d/libgcc-s1 /var/lib/dpkg/status.d/libgcc-s1
+# Use a signed shell-free runtime with the fixed glibc. The image includes
+# libgcc, CA certificates and its scanned package metadata; use one coherent
+# runtime library set rather than mixing packages from different distributions.
+FROM cgr.dev/chainguard/glibc-dynamic:latest@sha256:8d154854285799e1f29d173513103a977f92d5445dd67477cda6d81c63f6042d
 
 WORKDIR /app
 
