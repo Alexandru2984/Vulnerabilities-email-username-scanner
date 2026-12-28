@@ -7,6 +7,17 @@ services:
     cpus: 2.0
     pids_limit: 256
     shm_size: 128m
+    cap_drop:
+      - ALL
+    # The entrypoint fixes PGDATA ownership, then drops to the postgres user.
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-recon_user}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
