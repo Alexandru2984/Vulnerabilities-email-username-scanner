@@ -27,7 +27,7 @@ RUN --mount=type=cache,id=recon-cargo-registry,target=/usr/local/cargo/registry,
 # Use a signed shell-free runtime with the fixed glibc. The image includes
 # libgcc, CA certificates and its scanned package metadata; use one coherent
 # runtime library set rather than mixing packages from different distributions.
-FROM cgr.dev/chainguard/glibc-dynamic:latest@sha256:8d154854285799e1f29d173513103a977f92d5445dd67477cda6d81c63f6042d
+FROM cgr.dev/chainguard/glibc-dynamic:latest@sha256:3371bb1e032be3728ed6c2d511e1304224e1ab491698b9fb931300801fa84e72
 
 WORKDIR /app
 
